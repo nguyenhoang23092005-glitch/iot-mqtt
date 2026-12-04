@@ -1,0 +1,8 @@
+# Thư viện cài bằng npm install (Render/Vercel tự cài lại)
+node_modules/
+
+# File database SQLite (dữ liệu, không phải code)
+*.db
+
+# Mật khẩu WiFi của ESP32
+esp32_s3_mqtt/secrets.h

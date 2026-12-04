@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IoT ESP32 - MQTT</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Hệ thống IoT ESP32</h1>
+    <div class="badges">
+      <span id="backendBadge" class="badge off">Backend: đang nối...</span>
+      <span id="deviceBadge" class="badge off">ESP32: offline</span>
+    </div>
+  </header>
+
+  <nav>
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="setup">Setup</button>
+    <button data-tab="analytics">Analytics</button>
+  </nav>
+
+  <main>
+    <!-- DASHBOARD: số liệu hiện tại + bật/tắt đèn -->
+    <section id="dashboard" class="tab active">
+      <div class="card">
+        <h2>Nhiệt độ</h2>
+        <p class="big"><span id="temp">--</span> °C</p>
+        <p class="muted" id="tempAt">Chưa có dữ liệu</p>
+      </div>
+      <div class="card">
+        <h2>Đèn LED</h2>
+        <p class="big" id="ledText">--</p>
+        <button id="ledBtn" class="primary" disabled>Bật / Tắt</button>
+        <p class="muted" id="ledMsg"></p>
+        <p class="muted" id="autoNote" hidden>Đang ở chế độ tự động (xem tab Setup)</p>
+      </div>
+    </section>
+
+    <!-- SETUP: cấu hình chế độ tự động -->
+    <section id="setup" class="tab">
+      <div class="card">
+        <h2>Chế độ tự động</h2>
+        <form id="setupForm">
+          <label class="row">
+            <input type="checkbox" id="autoMode">
+            Tự bật đèn khi nhiệt độ đạt ngưỡng, tự tắt khi thấp hơn ngưỡng 0,5 °C
+          </label>
+          <label class="row">
+            Ngưỡng (°C)
+            <input type="number" id="threshold" min="0" max="60" step="0.5" required>
+          </label>
+          <button type="submit" class="primary">Lưu</button>
+          <p class="muted" id="setupMsg"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- ANALYTICS: lịch sử nhiệt độ + lịch sử bật/tắt đèn -->
+    <section id="analytics" class="tab">
+      <div class="card wide">
+        <div class="row between">
+          <h2>Lịch sử nhiệt độ</h2>
+          <select id="range">
+            <option value="60">1 giờ</option>
+            <option value="360">6 giờ</option>
+            <option value="1440">24 giờ</option>
+          </select>
+        </div>
+        <canvas id="chart" height="120"></canvas>
+        <div class="stats">
+          <div>Thấp nhất<b id="sMin">--</b></div>
+          <div>Cao nhất<b id="sMax">--</b></div>
+          <div>Trung bình<b id="sAvg">--</b></div>
+          <div>Số mẫu<b id="sCount">--</b></div>
+        </div>
+      </div>
+      <div class="card wide">
+        <h2>Lịch sử bật/tắt đèn</h2>
+        <table>
+          <thead><tr><th>Thời gian</th><th>Trạng thái</th><th>Nguồn lệnh</th></tr></thead>
+          <tbody id="ledEvents"><tr><td colspan="3" class="muted">Chưa có</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
