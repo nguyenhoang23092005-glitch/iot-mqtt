@@ -1,7 +1,7 @@
-# Hệ thống IoT: ESP32 – MQTT – Backend – Frontend
+# Hệ thống tưới cây tự động: Arduino – ESP32 – MQTT – Backend – Frontend
 
 ```
-arduino_uno/      Code Arduino Uno (giữ nguyên, I2C slave 0x08)
+arduino_uno/      Code Arduino Uno: DHT11, cảm biến độ ẩm đất, relay máy bơm (I2C slave 0x08)
 esp32_s3_mqtt/    Code ESP32-S3 nối broker HiveMQ (sửa secrets.h trước khi nạp)
 backend/          Node.js: MQTT + HTTP + WebSocket + SQLite (deploy lên Render)
 frontend/         Trang web Dashboard / Setup / Analytics (deploy lên Vercel)
@@ -19,6 +19,6 @@ frontend/         Trang web Dashboard / Setup / Analytics (deploy lên Vercel)
 | `MQTT_URL` | mqtt://broker.hivemq.com:1883 | Địa chỉ broker |
 | `TOPIC_ROOT` | iot-hoang/esp32 | Phải giống TOPIC_ROOT trong ESP32 |
 | `CORS_ORIGIN` | * | Địa chỉ trang Vercel khi deploy |
-| `DB_FILE` | data.db | File SQLite |
+| `DB_FILE` | tuoicay.db | File SQLite |
 
 Khi đưa frontend lên Vercel: sửa `frontend/config.js` thành địa chỉ backend trên Render.

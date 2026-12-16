@@ -20,7 +20,7 @@ main { max-width: 960px; margin: 0 auto; padding: 20px; }
 .card.wide { flex-basis: 100%; }
 .card h2 { margin: 0 0 8px; font-size: 16px; color: #4b5563; }
 .big { font-size: 40px; font-weight: 700; margin: 8px 0; }
-.big.on { color: #ca8a04; }
+.big.on { color: #2563eb; }
 .muted { color: #6b7280; font-size: 14px; }
 .row { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
 .between { justify-content: space-between; margin: 0 0 8px; }
@@ -33,3 +33,6 @@ button.primary:disabled { background: #9ca3af; cursor: not-allowed; }
 .stats b { display: block; font-size: 18px; color: #1f2937; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: left; }
+.bar { height: 10px; background: #e5e7eb; border-radius: 999px; overflow: hidden; margin: 4px 0 8px; }
+.bar div { height: 100%; width: 0; background: #16a34a; transition: width .4s; }
+.bar div.dry { background: #ea580c; }

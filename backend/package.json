@@ -1,8 +1,8 @@
 {
-  "name": "iot-backend",
+  "name": "tuoi-cay-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "Backend: MQTT (HiveMQ) <-> HTTP + WebSocket, luu SQLite",
+  "description": "Backend: He thong tuoi cay: MQTT <-> HTTP + WebSocket, luu SQLite",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

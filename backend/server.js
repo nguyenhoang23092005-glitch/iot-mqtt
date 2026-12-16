@@ -1,4 +1,4 @@
-// server.js - Backend: nghe MQTT, lưu SQLite, phục vụ HTTP API và đẩy dữ liệu qua WebSocket
+// server.js - Backend hệ thống tưới cây: nghe MQTT, lưu SQLite, phục vụ HTTP API, đẩy dữ liệu qua WebSocket
 const path = require('node:path');
 const http = require('node:http');
 const express = require('express');
@@ -14,16 +14,19 @@ const ROOT = process.env.TOPIC_ROOT || 'iot-lanhhoang-2309/esp32';         // ph
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';                // khi deploy: địa chỉ trang Vercel
 const T = {
   temp: `${ROOT}/nhietdo`,
-  led: `${ROOT}/led`,
-  ledSet: `${ROOT}/led/set`,
+  soil: `${ROOT}/doamdat`,
+  pump: `${ROOT}/bom`,
+  pumpSet: `${ROOT}/bom/set`,
   status: `${ROOT}/status`,
 };
-const HYSTERESIS = 0.5;   // chế độ tự động: bật khi >= ngưỡng, tắt khi <= ngưỡng - 0,5 °C
+const SOAK_MS = 60_000;   // tưới tự động: sau mỗi lần bơm, chờ 60 giây cho nước ngấm rồi mới đo lại
 
 // Trạng thái mới nhất, giữ trong RAM để trả lời nhanh, không phải hỏi database
-const state = { temp: null, tempAt: null, led: null, online: false, mqtt: false };
+const state = { temp: null, soil: null, soilAt: null, pump: null, online: false, mqtt: false };
 let settings = db.getSettings();
-let lastCmd = { source: 'device', at: 0 };   // lệnh gần nhất, để biết lần đổi đèn kế tiếp do ai
+let lastCmd = { source: 'device', at: 0 };   // lệnh gần nhất, để biết lần đổi trạng thái bơm kế tiếp do ai
+let lastWaterEnd = 0;                        // lúc lần tưới tự động gần nhất kết thúc
+let autoStopTimer = null;                    // hẹn giờ tắt bơm của lần tưới tự động
 
 // ---------- 1. HTTP (Express) và WebSocket (Socket.IO) dùng chung một cổng ----------
 const app = express();
@@ -40,26 +43,35 @@ app.get('/api/state', (req, res) => res.json({ ...state, settings }));
 
 app.get('/api/history', (req, res) => {
   const minutes = Math.min(Math.max(Number(req.query.minutes) || 60, 1), 7 * 24 * 60);
-  res.json({ ...db.history(minutes), ledEvents: db.ledEvents(20) });
+  res.json({ ...db.history(minutes), pumpEvents: db.pumpEvents(20) });
 });
 
-app.post('/api/led', (req, res) => {
+app.post('/api/pump', (req, res) => {
   if (!state.mqtt) return res.status(503).json({ error: 'Backend chưa nối được MQTT broker' });
   if (!state.online) return res.status(503).json({ error: 'ESP32 đang offline, lệnh sẽ không tới' });
   if (settings.auto) return res.status(409).json({ error: 'Đang ở chế độ tự động, hãy tắt chế độ tự động trước' });
-  sendLed(req.body?.on ? 1 : 0, 'web');   // ?. : thiếu nội dung JSON thì coi như tắt, không lỗi
-  res.json({ ok: true });   // mới là "đã gửi lệnh"; trạng thái thật sẽ về qua WebSocket
+  sendPump(req.body?.on ? 1 : 0, 'web');   // bơm tay: Arduino vẫn tự tắt sau 60 giây nếu quên tắt
+  res.json({ ok: true });                  // mới là "đã gửi lệnh"; trạng thái thật sẽ về qua WebSocket
 });
 
 app.post('/api/settings', (req, res) => {
   const body = req.body || {};
-  const threshold = Number(body.threshold);
-  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 60) {
-    return res.status(400).json({ error: 'Ngưỡng phải là số từ 0 đến 60 °C' });
+  const soilMin = Number(body.soilMin);
+  const waterSec = Number(body.waterSec);
+  if (!Number.isFinite(soilMin) || soilMin < 5 || soilMin > 90) {
+    return res.status(400).json({ error: 'Ngưỡng độ ẩm phải từ 5 đến 90 %' });
   }
-  settings = db.saveSettings(Boolean(body.auto), threshold);
+  if (!Number.isFinite(waterSec) || waterSec < 1 || waterSec > 30) {
+    return res.status(400).json({ error: 'Thời gian bơm mỗi lần phải từ 1 đến 30 giây' });
+  }
+  settings = db.saveSettings(Boolean(body.auto), soilMin, waterSec);
   io.emit('settings', settings);
-  if (state.temp !== null) autoControl(state.temp);   // áp dụng ngay, không chờ lần đo kế tiếp
+  if (!settings.auto && autoStopTimer) {   // tắt chế độ tự động giữa lúc đang tưới: dừng bơm luôn
+    clearTimeout(autoStopTimer);
+    autoStopTimer = null;
+    sendPump(0, 'auto');
+  }
+  if (state.soil !== null) autoControl(state.soil);   // áp dụng ngay, không chờ lần đo kế tiếp
   res.json(settings);
 });
 
@@ -75,7 +87,7 @@ const client = mqtt.connect(MQTT_URL, {
 
 client.on('connect', () => {
   state.mqtt = true;
-  client.subscribe(`${ROOT}/#`, { qos: 1 });   // nhận mọi topic dưới ROOT: nhietdo, led, status
+  client.subscribe(`${ROOT}/#`, { qos: 1 });   // nhận mọi topic dưới ROOT
   console.log('Đã nối MQTT broker', MQTT_URL, '- nghe', `${ROOT}/#`);
   io.emit('state', { ...state, settings });
 });
@@ -94,37 +106,50 @@ client.on('message', (topic, payload, packet) => {
     const t = Number.parseFloat(msg);
     if (!Number.isFinite(t) || t < -40 || t > 125) return;   // bỏ dữ liệu rác
     state.temp = t;
-    state.tempAt = now;
-    db.addReading(now, t);
+    db.addTemp(now, t);
     io.emit('temp', { ts: now, temp: t });
-    autoControl(t);
-  } else if (topic === T.led) {
+  } else if (topic === T.soil) {
+    const s = Number.parseInt(msg, 10);
+    if (!Number.isInteger(s) || s < 0 || s > 100) return;
+    state.soil = s;
+    state.soilAt = now;
+    db.addSoil(now, s);
+    io.emit('soil', { ts: now, soil: s });
+    autoControl(s);
+  } else if (topic === T.pump) {
     const on = msg === '1' ? 1 : 0;
-    // Tin retained là tin cũ broker gửi lại khi backend vừa nối; state.led === null là lần đầu biết
-    // trạng thái. Hai trường hợp này không phải "vừa bật/tắt" nên không ghi thành sự kiện.
-    if (!packet.retain && state.led !== null && on !== state.led) {
+    // Tin retained (broker gửi lại khi backend vừa nối) và lần đầu biết trạng thái không phải "vừa bật/tắt"
+    if (!packet.retain && state.pump !== null && on !== state.pump) {
       const source = now - lastCmd.at < 5000 ? lastCmd.source : 'device';
-      db.addLedEvent(now, on, source);
+      db.addPumpEvent(now, on, source);
     }
-    state.led = on;
-    io.emit('led', on);
+    state.pump = on;
+    io.emit('pump', on);
   } else if (topic === T.status) {
     state.online = msg === 'online';
     io.emit('online', state.online);
   }
-  // T.ledSet cũng khớp ROOT/# (là lệnh của chính backend) -> bỏ qua
+  // T.pumpSet cũng khớp ROOT/# (là lệnh của chính backend) -> bỏ qua
 });
 
-function sendLed(on, source) {
-  client.publish(T.ledSet, on ? '1' : '0', { qos: 1 });   // không retained: lệnh cũ không được chạy lại
+function sendPump(on, source) {
+  client.publish(T.pumpSet, on ? '1' : '0', { qos: 1 });   // không retained: lệnh cũ không được chạy lại
   lastCmd = { source, at: Date.now() };
 }
 
-// ---------- 3. Chế độ tự động (logic đặt ở backend, ESP32 chỉ làm theo lệnh) ----------
-function autoControl(t) {
-  if (!settings.auto || !state.online || state.led === null) return;
-  if (t >= settings.threshold && state.led === 0) sendLed(1, 'auto');
-  else if (t <= settings.threshold - HYSTERESIS && state.led === 1) sendLed(0, 'auto');
+// ---------- 3. Tưới tự động kiểu "bơm ngắn rồi chờ ngấm" ----------
+// Đất khô hơn ngưỡng -> bơm waterSec giây -> tắt -> chờ SOAK_MS cho nước ngấm tới cảm biến -> đo lại.
+// Không bơm liên tục tới khi đủ ẩm, vì nước cần thời gian mới tới đầu dò: bơm liên tục sẽ làm ngập chậu.
+function autoControl(soil) {
+  if (!settings.auto || !state.online || state.pump !== 0 || autoStopTimer) return;
+  if (soil >= settings.soilMin) return;                    // đất còn đủ ẩm
+  if (Date.now() - lastWaterEnd < SOAK_MS) return;         // vừa tưới xong, đang chờ ngấm
+  sendPump(1, 'auto');
+  autoStopTimer = setTimeout(() => {
+    sendPump(0, 'auto');
+    autoStopTimer = null;
+    lastWaterEnd = Date.now();
+  }, settings.waterSec * 1000);
 }
 
 // Mỗi giờ xóa số đo cũ hơn 7 ngày để file database không phình mãi

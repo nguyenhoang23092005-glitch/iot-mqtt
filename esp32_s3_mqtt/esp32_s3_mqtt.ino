@@ -1,17 +1,17 @@
 /*
- * ESP32-S3  -  Gateway: I2C (Arduino Uno)  <->  MQTT (broker HiveMQ công cộng)
+ * ESP32-S3  -  HỆ THỐNG TƯỚI CÂY: I2C (Arduino Uno)  <->  MQTT (broker HiveMQ công cộng)
  *
  * Topic (đổi TOPIC_ROOT thành chuỗi riêng của bạn, backend phải dùng cùng chuỗi):
- *   iot-hoang/esp32/nhietdo   ESP32 -> broker   "27.5"           mỗi 5 giây, QoS 0
- *   iot-hoang/esp32/led       ESP32 -> broker   "1" / "0"        khi đèn đổi, retained
- *   iot-hoang/esp32/led/set   broker -> ESP32   "1" / "0"        lệnh từ backend
- *   iot-hoang/esp32/status    ESP32 -> broker   "online"/"offline" retained, "offline" là LWT
+ *   <gốc>/nhietdo   ESP32 -> broker   "27.5"   mỗi 5 giây
+ *   <gốc>/doamdat   ESP32 -> broker   "45"     độ ẩm đất %, mỗi 5 giây
+ *   <gốc>/bom       ESP32 -> broker   "1"/"0"  trạng thái bơm thật, retained
+ *   <gốc>/bom/set   broker -> ESP32   "1"/"0"  lệnh bật/tắt bơm từ backend
+ *   <gốc>/status    ESP32 -> broker   "online"/"offline" retained, "offline" là LWT
  *
- * I2C tới Arduino (slave 0x08): GPIO5 (SDA) -> A4, GPIO6 (SCL) -> A5, kéo lên 3V3
- *   ESP32 ĐỌC 4 byte : [trạng thái (1 = OK), nhiệt độ x10 byte cao, byte thấp, LED]
- *   ESP32 GHI 2 byte : [0x01, 0 hoặc 1]  -> tắt/bật LED
+ * I2C tới Arduino (slave 0x08): GPIO5 (SDA) -> A4, GPIO6 (SCL) -> A5, qua module chuyển mức
+ *   ESP32 ĐỌC 5 byte : [trạng thái DHT (1 = OK), nhiệt độ x10 byte cao, byte thấp, độ ẩm đất %, bơm]
+ *   ESP32 GHI 2 byte : [0x01, 0 hoặc 1]  -> tắt/bật bơm
  * LCD I2C 16x2 (0x27): SDA = GPIO8, SCL = GPIO9
- * Code Arduino (arduino_uno.ino) giữ nguyên.
  *
  * Thư viện cần cài: PubSubClient (Nick O'Leary), LiquidCrystal I2C (Frank de Brabander)
  */
@@ -26,10 +26,11 @@
 const char* MQTT_HOST = "broker.hivemq.com"; // broker công cộng, không cần tài khoản
 const int   MQTT_PORT = 1883;
 
-#define TOPIC_ROOT  "iot-lanhhoang-2309/esp32"        // đổi thành chuỗi riêng, ví dụ "iot-hoang-7351/esp32"
+#define TOPIC_ROOT  "iot-lanhhoang-2309/esp32"   // phải giống TOPIC_ROOT của backend
 #define T_TEMP      TOPIC_ROOT "/nhietdo"
-#define T_LED       TOPIC_ROOT "/led"
-#define T_LED_SET   TOPIC_ROOT "/led/set"
+#define T_SOIL      TOPIC_ROOT "/doamdat"
+#define T_PUMP      TOPIC_ROOT "/bom"
+#define T_PUMP_SET  TOPIC_ROOT "/bom/set"
 #define T_STATUS    TOPIC_ROOT "/status"
 
 #define LCD_SDA       8
@@ -37,7 +38,7 @@ const int   MQTT_PORT = 1883;
 #define ARD_SDA       5
 #define ARD_SCL       6
 #define ARDUINO_ADDR  0x08
-#define CMD_LED       0x01
+#define CMD_PUMP      0x01
 #define I2C_FREQ      50000                  // 50 kHz
 
 WiFiClient   wifiClient;
@@ -45,15 +46,16 @@ PubSubClient mqtt(wifiClient);
 LiquidCrystal_I2C lcd(0x27, 16, 2);          // đổi 0x3F nếu LCD không lên
 
 float temperature = 0;                       // độ C
-int   ledState    = 0;                       // 0 = tắt, 1 = bật
+int   soil        = 0;                       // độ ẩm đất %
+int   pumpState   = 0;                       // 0 = bơm tắt, 1 = bơm chạy
 int   failCount   = 0;                       // số lần đọc I2C lỗi liên tiếp
 bool  arduinoOk   = false;
 bool  sensorOk    = false;
 
 const unsigned long READ_MS       = 1000;    // đọc Arduino mỗi 1 giây
-const unsigned long PUBLISH_MS    = 5000;    // gửi nhiệt độ mỗi 5 giây
-const unsigned long LED_SETTLE_MS = 1500;    // 1,5 giây sau lệnh, chưa tin byte LED đọc về
-unsigned long lastRead = 0, lastPublish = 0, lastLedCmd = 0, lastMqttTry = 0;
+const unsigned long PUBLISH_MS    = 5000;    // gửi số đo mỗi 5 giây
+const unsigned long PUMP_SETTLE_MS = 1500;   // 1,5 giây sau lệnh, chưa tin byte bơm đọc về
+unsigned long lastRead = 0, lastPublish = 0, lastPumpCmd = 0, lastMqttTry = 0;
 
 void setup() {
   Serial.begin(115200);
@@ -93,7 +95,7 @@ void loop() {
   }
   if (millis() - lastPublish >= PUBLISH_MS) {
     lastPublish = millis();
-    publishTemp();
+    publishSensors();
   }
 }
 
@@ -106,8 +108,8 @@ void connectMqtt() {
   if (mqtt.connect(clientId.c_str(), nullptr, nullptr, T_STATUS, 0, true, "offline")) {
     Serial.println("OK");
     mqtt.publish(T_STATUS, "online", true);  // retained: ai vào sau cũng biết ESP32 đang online
-    mqtt.subscribe(T_LED_SET, 1);            // nhận lệnh bật/tắt đèn, QoS 1
-    publishLed();                            // báo trạng thái đèn hiện tại
+    mqtt.subscribe(T_PUMP_SET, 1);           // nhận lệnh bật/tắt bơm, QoS 1
+    publishPump();                           // báo trạng thái bơm hiện tại
   } else {
     Serial.print("loi, ma ");
     Serial.println(mqtt.state());            // -2: không tới được broker, -4: hết thời gian chờ
@@ -116,46 +118,50 @@ void connectMqtt() {
 }
 
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-  if (strcmp(topic, T_LED_SET) != 0 || length == 0) return;
+  if (strcmp(topic, T_PUMP_SET) != 0 || length == 0) return;
   if (payload[0] != '0' && payload[0] != '1') return;   // bỏ nội dung lạ (broker công cộng ai cũng gửi được)
   int state = payload[0] - '0';
-  Serial.printf("Nhan lenh LED: %d\n", state);
-  sendLedCommand(state);
-  publishLed();                              // báo trạng thái thật (gửi lỗi thì vẫn là trạng thái cũ)
+  Serial.printf("Nhan lenh BOM: %d\n", state);
+  sendPumpCommand(state);
+  publishPump();                              // báo trạng thái thật (gửi lỗi thì vẫn là trạng thái cũ)
   updateLCD();
 }
 
-void publishLed() {
-  mqtt.publish(T_LED, ledState ? "1" : "0", true);      // retained
+void publishPump() {
+  mqtt.publish(T_PUMP, pumpState ? "1" : "0", true);    // retained
 }
 
-void publishTemp() {
-  if (!arduinoOk || !sensorOk || !mqtt.connected()) return;   // không có số đúng thì không gửi
+void publishSensors() {
+  if (!arduinoOk || !mqtt.connected()) return;          // không đọc được Arduino thì không gửi
   char buf[8];
-  snprintf(buf, sizeof(buf), "%.1f", temperature);
-  mqtt.publish(T_TEMP, buf);
+  snprintf(buf, sizeof(buf), "%d", soil);
+  mqtt.publish(T_SOIL, buf);                            // độ ẩm đất luôn có
+  if (sensorOk) {                                       // DHT11 lỗi thì bỏ nhiệt độ, vẫn gửi độ ẩm đất
+    snprintf(buf, sizeof(buf), "%.1f", temperature);
+    mqtt.publish(T_TEMP, buf);
+  }
 }
 
 // ---------- I2C với Arduino ----------
 
-bool sendLedCommand(int state) {             // ghi 2 byte [CMD_LED, state], lỗi thì thử thêm
+bool sendPumpCommand(int state) {            // ghi 2 byte [CMD_PUMP, state], lỗi thì thử thêm
   for (int attempt = 0; attempt < 3; attempt++) {
     Wire1.beginTransmission(ARDUINO_ADDR);
-    Wire1.write(CMD_LED);
+    Wire1.write(CMD_PUMP);
     Wire1.write(state);
     if (Wire1.endTransmission() == 0) {      // 0 = Arduino đã nhận
-      ledState = state;
-      lastLedCmd = millis();
+      pumpState = state;
+      lastPumpCmd = millis();
       return true;
     }
     delay(10);                               // Arduino có thể đang bận đọc DHT11
   }
-  Serial.println("Gui lenh LED that bai");
+  Serial.println("Gui lenh BOM that bai");
   return false;
 }
 
-void readArduino() {                         // đọc 4 byte: trạng thái, nhiệt độ (2 byte), LED
-  if (Wire1.requestFrom((uint8_t)ARDUINO_ADDR, (uint8_t)4) != 4) {
+void readArduino() {                         // đọc 5 byte: trạng thái DHT, nhiệt độ (2 byte), độ ẩm đất, bơm
+  if (Wire1.requestFrom((uint8_t)ARDUINO_ADDR, (uint8_t)5) != 5) {
     if (++failCount >= 3) {
       Serial.println("Mat ket noi I2C voi Arduino");
       arduinoOk = false;
@@ -169,15 +175,16 @@ void readArduino() {                         // đọc 4 byte: trạng thái, nh
   uint8_t status = Wire1.read();             // 1 = cảm biến OK
   uint8_t hi     = Wire1.read();
   uint8_t lo     = Wire1.read();
-  int     led    = Wire1.read();
+  soil           = Wire1.read();             // 0..100 %
+  int     pump   = Wire1.read();
 
   sensorOk = (status == 1);
   if (sensorOk) temperature = (int16_t)((hi << 8) | lo) / 10.0;   // 270 -> 27.0
 
-  bool settling = (millis() - lastLedCmd < LED_SETTLE_MS);
-  if (led != ledState && !settling) {        // đèn thật khác trạng thái đang nhớ -> báo lại
-    ledState = led;
-    publishLed();
+  bool settling = (millis() - lastPumpCmd < PUMP_SETTLE_MS);
+  if (pump != pumpState && !settling) {      // bơm thật khác trạng thái đang nhớ (vd Arduino tự tắt) -> báo lại
+    pumpState = pump;
+    publishPump();
   }
   updateLCD();
 }
@@ -189,10 +196,10 @@ void updateLCD() {
   if (WiFi.status() != WL_CONNECTED) lcd.print("WiFi: mat song  ");
   else lcd.print(mqtt.connected() ? "MQTT: online    " : "MQTT: offline   ");
 
-  char line[17];                             // dòng 2: nhiệt độ + LED
+  char line[17];                             // dòng 2: nhiệt độ, độ ẩm đất, bơm
   if (!arduinoOk)     snprintf(line, sizeof(line), "%-16s", "Mat ket noi I2C");
-  else if (!sensorOk) snprintf(line, sizeof(line), "%-16s", "Loi cam bien DHT");
-  else                snprintf(line, sizeof(line), "%4.1f%cC   LED:%-3s", temperature, 223, ledState ? "ON" : "OFF");
+  else if (!sensorOk) snprintf(line, sizeof(line), "Dat%3d%%  B:%-5s", soil, pumpState ? "CHAY" : "TAT");
+  else                snprintf(line, sizeof(line), "%4.1fC D%3d%% %-3s", temperature, soil, pumpState ? "ON" : "OFF");
   lcd.setCursor(0, 1);
   lcd.print(line);
 }

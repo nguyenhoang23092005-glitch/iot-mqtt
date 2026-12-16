@@ -4,9 +4,10 @@ const $ = (id) => document.getElementById(id);
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString('vi-VN');
 const SOURCE = { web: 'Web', auto: 'Tự động', device: 'Thiết bị' };
 
-let ledOn = null;       // trạng thái đèn thật do ESP32 báo
+let pumpOn = null;      // trạng thái bơm thật do ESP32 báo
 let online = false;     // ESP32 có đang nối broker không
 let autoMode = false;
+let soilMin = 35;       // ngưỡng khô, để tô màu thanh độ ẩm
 let chart = null;
 
 // ---------- Chuyển tab ----------
@@ -36,51 +37,59 @@ const socket = io(API || undefined);                  // undefined = nối về 
 socket.on('connect', () => setBadge('backendBadge', true, 'Backend: đã nối'));
 socket.on('disconnect', () => setBadge('backendBadge', false, 'Backend: mất kết nối'));
 socket.on('state', (s) => {                           // toàn bộ trạng thái, nhận khi vừa nối
-  if (s.temp !== null) showTemp(s.temp, s.tempAt);
+  if (s.soil !== null) showSoil(s.soil, s.soilAt);
+  if (s.temp !== null) showTemp(s.temp);
   showOnline(s.online && s.mqtt);
-  showLed(s.led);
+  showPump(s.pump);
   showSettings(s.settings);
 });
-socket.on('temp', (d) => { showTemp(d.temp, d.ts); addChartPoint(d); });
-socket.on('led', (on) => showLed(on));
+socket.on('soil', (d) => { showSoil(d.soil, d.ts); addChartPoint(d.ts, null, d.soil); });
+socket.on('temp', (d) => { showTemp(d.temp); addChartPoint(d.ts, d.temp, null); });
+socket.on('pump', (on) => showPump(on));
 socket.on('online', (on) => showOnline(on));
 socket.on('settings', (s) => showSettings(s));
 
 // ---------- Dashboard ----------
-function showTemp(t, ts) {
-  $('temp').textContent = t.toFixed(1);
-  $('tempAt').textContent = 'Cập nhật lúc ' + fmtTime(ts);
+function showSoil(s, ts) {
+  $('soil').textContent = s;
+  $('soilBar').style.width = s + '%';
+  $('soilBar').className = s < soilMin ? 'dry' : '';          // dưới ngưỡng: thanh màu cam
+  $('soilAt').textContent = 'Cập nhật lúc ' + fmtTime(ts);
 }
 
-function showLed(on) {
-  ledOn = on;
-  $('ledText').textContent = on === null ? '--' : on ? 'Đang BẬT' : 'Đang TẮT';
-  $('ledText').className = 'big ' + (on ? 'on' : '');
-  $('ledMsg').textContent = '';
-  updateLedButton();
+function showTemp(t) {
+  $('temp').textContent = t.toFixed(1);
+}
+
+function showPump(on) {
+  pumpOn = on;
+  $('pumpText').textContent = on === null ? '--' : on ? 'Đang BƠM' : 'Đang TẮT';
+  $('pumpText').className = 'big ' + (on ? 'on' : '');
+  $('pumpMsg').textContent = '';
+  updatePumpButton();
 }
 
 function showOnline(on) {
   online = on;
   setBadge('deviceBadge', on, on ? 'ESP32: online' : 'ESP32: offline');
-  updateLedButton();
+  updatePumpButton();
 }
 
-function updateLedButton() {
-  $('ledBtn').disabled = !online || ledOn === null || autoMode;
-  $('ledBtn').textContent = ledOn ? 'Tắt đèn' : 'Bật đèn';
+function updatePumpButton() {
+  $('pumpBtn').disabled = !online || pumpOn === null || autoMode;
+  $('pumpBtn').textContent = pumpOn ? 'Tắt bơm' : 'Bật bơm';
   $('autoNote').hidden = !autoMode;
 }
 
-$('ledBtn').onclick = async () => {
-  $('ledBtn').disabled = true;                        // chống bấm liên tục
-  $('ledMsg').textContent = 'Đã gửi lệnh, chờ ESP32 xác nhận...';
+$('pumpBtn').onclick = async () => {
+  $('pumpBtn').disabled = true;                       // chống bấm liên tục
+  $('pumpMsg').textContent = 'Đã gửi lệnh, chờ ESP32 xác nhận...';
   try {
-    await api('/api/led', { on: !ledOn });
+    await api('/api/pump', { on: !pumpOn });
   } catch (err) {
-    $('ledMsg').textContent = err.message;
+    $('pumpMsg').textContent = err.message;
   }
-  setTimeout(updateLedButton, 3000);                  // ESP32 không trả lời trong 3 giây: mở lại nút
+  setTimeout(updatePumpButton, 3000);                 // ESP32 không trả lời trong 3 giây: mở lại nút
 };
 
 function setBadge(id, ok, text) {
@@ -91,15 +100,21 @@ function setBadge(id, ok, text) {
 // ---------- Setup ----------
 function showSettings(s) {
   autoMode = s.auto;
+  soilMin = s.soilMin;
   $('autoMode').checked = s.auto;
-  $('threshold').value = s.threshold;
-  updateLedButton();
+  $('soilMin').value = s.soilMin;
+  $('waterSec').value = s.waterSec;
+  updatePumpButton();
 }
 
 $('setupForm').onsubmit = async (e) => {
   e.preventDefault();                                 // không tải lại trang
   try {
-    await api('/api/settings', { auto: $('autoMode').checked, threshold: Number($('threshold').value) });
+    await api('/api/settings', {
+      auto: $('autoMode').checked,
+      soilMin: Number($('soilMin').value),
+      waterSec: Number($('waterSec').value),
+    });
     $('setupMsg').textContent = 'Đã lưu';
   } catch (err) {
     $('setupMsg').textContent = err.message;
@@ -114,13 +129,13 @@ async function loadHistory() {
     const data = await api('/api/history?minutes=' + $('range').value);
     drawChart(data.points);
     const s = data.stats;
-    $('sMin').textContent = s.count ? s.min.toFixed(1) + ' °C' : '--';
-    $('sMax').textContent = s.count ? s.max.toFixed(1) + ' °C' : '--';
-    $('sAvg').textContent = s.count ? s.avg.toFixed(1) + ' °C' : '--';
-    $('sCount').textContent = s.count;
-    $('ledEvents').innerHTML = data.ledEvents.length
-      ? data.ledEvents.map((e) =>
-          `<tr><td>${new Date(e.ts).toLocaleString('vi-VN')}</td><td>${e.state ? 'Bật' : 'Tắt'}</td><td>${SOURCE[e.source] || e.source}</td></tr>`
+    $('sMin').textContent = s.count ? s.soilMin + ' %' : '--';
+    $('sMax').textContent = s.count ? s.soilMax + ' %' : '--';
+    $('sAvg').textContent = s.count ? s.soilAvg + ' %' : '--';
+    $('sWater').textContent = s.waterings;
+    $('pumpEvents').innerHTML = data.pumpEvents.length
+      ? data.pumpEvents.map((e) =>
+          `<tr><td>${new Date(e.ts).toLocaleString('vi-VN')}</td><td>${e.state ? 'Chạy' : 'Tắt'}</td><td>${SOURCE[e.source] || e.source}</td></tr>`
         ).join('')
       : '<tr><td colspan="3" class="muted">Chưa có</td></tr>';
   } catch (err) {
@@ -130,23 +145,39 @@ async function loadHistory() {
 
 function drawChart(points) {
   const labels = points.map((p) => fmtTime(p.ts));
-  const values = points.map((p) => p.temp);
+  const soil = points.map((p) => p.soil);
+  const temp = points.map((p) => p.temp);
   if (chart) {                                        // đã có biểu đồ: chỉ thay dữ liệu
     chart.data.labels = labels;
-    chart.data.datasets[0].data = values;
+    chart.data.datasets[0].data = soil;
+    chart.data.datasets[1].data = temp;
     chart.update();
     return;
   }
   chart = new Chart($('chart'), {
     type: 'line',
-    data: { labels, datasets: [{ label: 'Nhiệt độ (°C)', data: values, borderColor: '#2563eb', pointRadius: 0, tension: 0.3 }] },
-    options: { animation: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 8 } } } },
+    data: {
+      labels,
+      datasets: [
+        { label: 'Độ ẩm đất (%)', data: soil, borderColor: '#16a34a', yAxisID: 'ySoil', pointRadius: 0, tension: 0.3, spanGaps: true },
+        { label: 'Nhiệt độ (°C)', data: temp, borderColor: '#ea580c', yAxisID: 'yTemp', pointRadius: 0, tension: 0.3, spanGaps: true },
+      ],
+    },
+    options: {
+      animation: false,
+      scales: {
+        x: { ticks: { maxTicksLimit: 8 } },
+        ySoil: { position: 'left', min: 0, max: 100, title: { display: true, text: 'Độ ẩm đất (%)' } },
+        yTemp: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Nhiệt độ (°C)' } },
+      },
+    },
   });
 }
 
-function addChartPoint(d) {                           // điểm mới từ WebSocket: thêm vào cuối biểu đồ
+function addChartPoint(ts, temp, soil) {              // điểm mới từ WebSocket: thêm vào cuối biểu đồ
   if (!chart || !$('analytics').classList.contains('active')) return;
-  chart.data.labels.push(fmtTime(d.ts));
-  chart.data.datasets[0].data.push(d.temp);
+  chart.data.labels.push(fmtTime(ts));
+  chart.data.datasets[0].data.push(soil);
+  chart.data.datasets[1].data.push(temp);
   chart.update();
 }
