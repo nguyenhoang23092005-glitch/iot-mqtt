@@ -1,4 +1,4 @@
-# Hệ thống tưới cây tự động: Arduino – ESP32 – MQTT (TLS) – Backend – Frontend
+# Hệ thống tưới cây tự động: Arduino – ESP32 – MQTT (TLS, EMQX Cloud) – Backend – Frontend
 
 ```
 arduino_uno/      Arduino Uno: DHT11 (nhiệt độ, độ ẩm KK), cảm biến độ ẩm đất, relay máy bơm (I2C slave 0x08)
@@ -20,7 +20,7 @@ frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
 | R7 | Đổi WiFi từ web, lỗi thì quay về mạng cũ | Tab Quản trị, `wifi/set` và `wifi/result`, bảng `wifi_requests` |
 | R8 | Không vào được mạng thì phát AP | ESP32 phát `TuoiCay-esp01` sau 60 s, trang 192.168.4.1 |
 | R9 | Tự nối lại WiFi, broker | ESP32 thử WiFi mỗi 10 s, broker mỗi 3 s; backend 3 s |
-| R10 | Đăng nhập, phân quyền; MQTT TLS + tài khoản | Bảng `users`, vai trò `admin`/`user`; HiveMQ Cloud cổng 8883 |
+| R10 | Đăng nhập, phân quyền; MQTT TLS + tài khoản | Bảng `users`, vai trò `admin`/`user`; EMQX Cloud cổng 8883 |
 
 ## Topic MQTT (`<gốc>` = `tuoicay-hoang/<mã thiết bị>`)
 
@@ -35,10 +35,12 @@ frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
 
 ## Cài đặt
 
-### 1. HiveMQ Cloud (broker có TLS và tài khoản)
-1. Đăng ký https://console.hivemq.cloud, tạo cluster gói **Serverless (Free)**.
-2. Mục **Access Management**: tạo 2 tài khoản, ví dụ `esp01` (cho ESP32) và `backend`, quyền Publish and Subscribe.
-3. Ghi lại địa chỉ cluster (dạng `xxxx.s1.eu.hivemq.cloud`), cổng TLS là 8883.
+### 1. EMQX Cloud Serverless (broker có TLS và tài khoản, miễn phí)
+1. Đăng ký https://www.emqx.com, vào EMQX Cloud, tạo project, chọn **EMQX Broker → New → Serverless**,
+   region Asia–Pacific, **Spend Limit = 0** (chỉ dùng hạn mức miễn phí, không bao giờ bị tính tiền).
+2. **Access Control → Authentication**: tạo 2 tài khoản `esp01` (cho ESP32) và `backend`.
+3. Trang **Deployment Overview** có địa chỉ broker (`p5033cc0.ala.asia-southeast1.emqxsl.com`), cổng TLS 8883.
+   Chứng chỉ gốc của broker (DigiCert Global Root G2) đã có sẵn trong `esp32_s3_mqtt/ca_cert.h`.
 
 ### 2. Supabase (PostgreSQL)
 1. Tạo project ở https://supabase.com.
@@ -48,8 +50,8 @@ frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
 ### 3. Backend trên Render — biến môi trường
 | Biến | Ví dụ | Ý nghĩa |
 | --- | --- | --- |
-| `MQTT_URL` | `mqtts://xxxx.s1.eu.hivemq.cloud:8883` | `mqtts` = MQTT qua TLS |
-| `MQTT_USER`, `MQTT_PASS` | `backend` / ... | Tài khoản HiveMQ của backend |
+| `MQTT_URL` | `mqtts://p5033cc0.ala.asia-southeast1.emqxsl.com:8883` | `mqtts` = MQTT qua TLS |
+| `MQTT_USER`, `MQTT_PASS` | `backend` / ... | Tài khoản EMQX của backend |
 | `DATABASE_URL` | `postgresql://...` | Supabase. Bỏ trống thì dùng PGlite lưu vào thư mục `pgdata` (chỉ để chạy thử) |
 | `AUTH_SECRET` | chuỗi ngẫu nhiên dài | Khoá ký token đăng nhập |
 | `ADMIN_USER`, `ADMIN_PASS` | `admin` / ... | Tài khoản quản trị tạo lần đầu (mặc định admin / admin123) |
@@ -60,7 +62,7 @@ Chạy trên máy: `cd backend && npm install && npm start`, mở http://localho
 
 ### 4. ESP32
 1. Cài thư viện: PubSubClient, **ArduinoJson (bản 7)**, LiquidCrystal I2C.
-2. Chép `secrets.example.h` thành `secrets.h`, điền WiFi, địa chỉ HiveMQ, tài khoản `esp01`.
+2. Chép `secrets.example.h` thành `secrets.h`, điền WiFi và mật khẩu tài khoản `esp01` trên EMQX.
 3. Nạp code. Sau đó vào web, tab **Quản trị**, khai báo thiết bị mã `esp01`.
 
 ### 5. Arduino Uno

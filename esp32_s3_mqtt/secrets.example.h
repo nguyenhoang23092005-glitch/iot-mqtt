@@ -6,9 +6,9 @@
 #define WIFI_SSID   "Ten_WiFi_2.4GHz"
 #define WIFI_PASS   "mat_khau_wifi"
 
-// Broker HiveMQ Cloud (gói Serverless miễn phí): lấy địa chỉ ở trang Overview của cluster,
-// tạo tài khoản ở mục Access Management (tài khoản RIÊNG cho ESP32, khác tài khoản của backend).
-#define MQTT_HOST   "xxxxxxxxxxxxxxxx.s1.eu.hivemq.cloud"
+// Broker EMQX Cloud Serverless: địa chỉ ở trang Deployment Overview,
+// tài khoản tạo ở Access Control -> Authentication (tài khoản RIÊNG cho ESP32, khác tài khoản của backend).
+#define MQTT_HOST   "p5033cc0.ala.asia-southeast1.emqxsl.com"
 #define MQTT_USER   "esp01"
 #define MQTT_PASS   "mat_khau_mqtt_cua_esp"
 

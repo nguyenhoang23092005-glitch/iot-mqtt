@@ -11,7 +11,7 @@ const auth = require('./auth');
 
 // ---------- Cấu hình (đọc từ biến môi trường) ----------
 const PORT = process.env.PORT || 3000;
-const MQTT_URL = process.env.MQTT_URL || 'mqtts://xxxxxxxx.s1.eu.hivemq.cloud:8883';   // mqtts = MQTT qua TLS
+const MQTT_URL = process.env.MQTT_URL || 'mqtts://p5033cc0.ala.asia-southeast1.emqxsl.com:8883';   // mqtts = MQTT qua TLS
 const PREFIX = process.env.TOPIC_PREFIX || 'tuoicay-hoang';     // phải giống TOPIC_PREFIX trong ESP32
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';             // khi deploy: địa chỉ trang Vercel
 

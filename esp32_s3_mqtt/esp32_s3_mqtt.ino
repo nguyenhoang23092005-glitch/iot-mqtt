@@ -1,5 +1,5 @@
 /*
- * ESP32-S3  -  HỆ THỐNG TƯỚI CÂY: I2C (Arduino Uno)  <->  MQTT qua TLS (HiveMQ Cloud)
+ * ESP32-S3  -  HỆ THỐNG TƯỚI CÂY: I2C (Arduino Uno)  <->  MQTT qua TLS (EMQX Cloud Serverless)
  *
  * Topic (gốc = TOPIC_PREFIX/DEVICE_ID, backend dùng cùng TOPIC_PREFIX; DEVICE_ID phải được khai báo trên web):
  *   <gốc>/sensor       ESP32 -> backend  {"temp":27.5,"hum":70,"soil":45,"pump":0,"ssid":"Lab1"}  mỗi 5 giây
@@ -135,7 +135,7 @@ void setup() {
   WiFi.setAutoReconnect(false);              // tự quản lý việc nối lại trong handleNetwork()
   startSTA();
 
-  net.setCACert(ISRG_ROOT_X1);               // chỉ tin broker có chứng chỉ hợp lệ
+  net.setCACert(ROOT_CA);               // chỉ tin broker có chứng chỉ hợp lệ
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setKeepAlive(15);                     // broker coi là mất kết nối sau ~22 s (15 x 1,5)
   mqtt.setBufferSize(512);                   // đủ cho bản tin đổi WiFi
