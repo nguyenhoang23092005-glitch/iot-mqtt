@@ -1,24 +1,73 @@
-# Hệ thống tưới cây tự động: Arduino – ESP32 – MQTT – Backend – Frontend
+# Hệ thống tưới cây tự động: Arduino – ESP32 – MQTT (TLS) – Backend – Frontend
 
 ```
-arduino_uno/      Code Arduino Uno: DHT11, cảm biến độ ẩm đất, relay máy bơm (I2C slave 0x08)
-esp32_s3_mqtt/    Code ESP32-S3 nối broker HiveMQ (sửa secrets.h trước khi nạp)
-backend/          Node.js: MQTT + HTTP + WebSocket + SQLite (deploy lên Render)
-frontend/         Trang web Dashboard / Setup / Analytics (deploy lên Vercel)
+arduino_uno/      Arduino Uno: DHT11 (nhiệt độ, độ ẩm KK), cảm biến độ ẩm đất, relay máy bơm (I2C slave 0x08)
+esp32_s3_mqtt/    ESP32-S3: I2C <-> MQTT qua TLS, đổi WiFi từ web, phát AP cấu hình 192.168.4.1
+backend/          Node.js: MQTT + HTTP (đăng nhập, phân quyền) + WebSocket + PostgreSQL (Supabase)
+frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
 ```
 
-## Chạy trên máy
-1. Cài Node.js 24 LTS (tối thiểu 22.13).
-2. `cd backend && npm install && npm start`
-3. Mở http://localhost:3000
+## Đáp ứng yêu cầu của đề
 
-## Biến môi trường của backend
-| Biến | Mặc định | Ý nghĩa |
+| Mã | Yêu cầu | Làm ở đâu |
 | --- | --- | --- |
-| `PORT` | 3000 | Render tự đặt |
-| `MQTT_URL` | mqtt://broker.hivemq.com:1883 | Địa chỉ broker |
-| `TOPIC_ROOT` | iot-hoang/esp32 | Phải giống TOPIC_ROOT trong ESP32 |
-| `CORS_ORIGIN` | * | Địa chỉ trang Vercel khi deploy |
-| `DB_FILE` | tuoicay.db | File SQLite |
+| R1 | Đọc cảm biến mỗi 5 giây, bỏ giá trị lỗi | Arduino đọc 5 s, đánh cờ lỗi; ESP32 gửi `null`; backend kiểm tra khoảng đo |
+| R2 | Web cập nhật trong ~2 giây | WebSocket (Socket.IO) đẩy `reading`, `device` |
+| R3 | Online/offline | Last Will `status` retained + cảnh báo khi 30 giây không có số đo |
+| R4 | Lệnh bơm có phản hồi, quá 5 giây báo lỗi | `pump/set` và `pump/state` có `cmdId`, bảng `pump_commands` |
+| R5 | Lưu kèm thời gian, mã thiết bị | Bảng `readings` (`device_id`, `recorded_at`) |
+| R6 | Thống kê thấp nhất/cao nhất/trung bình, biểu đồ | Tab Analytics, chọn khoảng thời gian tuỳ ý |
+| R7 | Đổi WiFi từ web, lỗi thì quay về mạng cũ | Tab Quản trị, `wifi/set` và `wifi/result`, bảng `wifi_requests` |
+| R8 | Không vào được mạng thì phát AP | ESP32 phát `TuoiCay-esp01` sau 60 s, trang 192.168.4.1 |
+| R9 | Tự nối lại WiFi, broker | ESP32 thử WiFi mỗi 10 s, broker mỗi 3 s; backend 3 s |
+| R10 | Đăng nhập, phân quyền; MQTT TLS + tài khoản | Bảng `users`, vai trò `admin`/`user`; HiveMQ Cloud cổng 8883 |
 
-Khi đưa frontend lên Vercel: sửa `frontend/config.js` thành địa chỉ backend trên Render.
+## Topic MQTT (`<gốc>` = `tuoicay-hoang/<mã thiết bị>`)
+
+| Topic | Chiều | Nội dung | Retained |
+| --- | --- | --- | --- |
+| `<gốc>/sensor` | ESP → Backend | `{"temp":28.5,"hum":70,"soil":45,"pump":0,"ssid":"Lab1"}` | Không |
+| `<gốc>/pump/set` | Backend → ESP | `{"cmdId":"p1a2b3c4","state":1}` | Không |
+| `<gốc>/pump/state` | ESP → Backend | `{"cmdId":"p1a2b3c4","state":1}` | Không |
+| `<gốc>/wifi/set` | Backend → ESP | `{"cmdId":"w1","ssid":"...","pass":"..."}` | Không, vì có mật khẩu |
+| `<gốc>/wifi/result` | ESP → Backend | `{"cmdId":"w1","ok":true,"ssid":"...","reason":""}` | Không |
+| `<gốc>/status` | ESP hoặc broker → Backend | `online` / `offline` | Có |
+
+## Cài đặt
+
+### 1. HiveMQ Cloud (broker có TLS và tài khoản)
+1. Đăng ký https://console.hivemq.cloud, tạo cluster gói **Serverless (Free)**.
+2. Mục **Access Management**: tạo 2 tài khoản, ví dụ `esp01` (cho ESP32) và `backend`, quyền Publish and Subscribe.
+3. Ghi lại địa chỉ cluster (dạng `xxxx.s1.eu.hivemq.cloud`), cổng TLS là 8883.
+
+### 2. Supabase (PostgreSQL)
+1. Tạo project ở https://supabase.com.
+2. Nút **Connect** → chọn **Session pooler** → chép chuỗi kết nối `postgresql://...` làm `DATABASE_URL`.
+3. Không cần tạo bảng: backend tự tạo 5 bảng lúc khởi động.
+
+### 3. Backend trên Render — biến môi trường
+| Biến | Ví dụ | Ý nghĩa |
+| --- | --- | --- |
+| `MQTT_URL` | `mqtts://xxxx.s1.eu.hivemq.cloud:8883` | `mqtts` = MQTT qua TLS |
+| `MQTT_USER`, `MQTT_PASS` | `backend` / ... | Tài khoản HiveMQ của backend |
+| `DATABASE_URL` | `postgresql://...` | Supabase. Bỏ trống thì dùng PGlite lưu vào thư mục `pgdata` (chỉ để chạy thử) |
+| `AUTH_SECRET` | chuỗi ngẫu nhiên dài | Khoá ký token đăng nhập |
+| `ADMIN_USER`, `ADMIN_PASS` | `admin` / ... | Tài khoản quản trị tạo lần đầu (mặc định admin / admin123) |
+| `TOPIC_PREFIX` | `tuoicay-hoang` | Giống `TOPIC_PREFIX` trong ESP32 |
+| `CORS_ORIGIN` | `https://iot-mqtt-frontend.vercel.app` | Địa chỉ trang Vercel |
+
+Chạy trên máy: `cd backend && npm install && npm start`, mở http://localhost:3000.
+
+### 4. ESP32
+1. Cài thư viện: PubSubClient, **ArduinoJson (bản 7)**, LiquidCrystal I2C.
+2. Chép `secrets.example.h` thành `secrets.h`, điền WiFi, địa chỉ HiveMQ, tài khoản `esp01`.
+3. Nạp code. Sau đó vào web, tab **Quản trị**, khai báo thiết bị mã `esp01`.
+
+### 5. Arduino Uno
+Nạp `arduino_uno.ino`. Khung I2C nay là **6 byte** (thêm độ ẩm không khí), nên phải nạp lại cả Arduino và ESP32.
+
+## Phân quyền
+| Việc | Người dùng | Quản trị viên |
+| --- | :---: | :---: |
+| Xem số đo, thống kê; bật/tắt bơm; cấu hình tưới tự động | ✓ | ✓ |
+| Khai báo/xoá thiết bị, đổi WiFi từ xa, quản lý tài khoản | | ✓ |

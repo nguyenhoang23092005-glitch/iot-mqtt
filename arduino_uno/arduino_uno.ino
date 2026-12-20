@@ -1,6 +1,7 @@
 /*
    ARDUINO UNO - HỆ THỐNG TƯỚI CÂY (I2C SLAVE, địa chỉ 0x08)
-   - Đọc nhiệt độ DHT11 và độ ẩm đất, chuẩn bị sẵn dữ liệu để ESP32-S3 (master) đọc qua I2C
+   - Đọc cảm biến theo chu kỳ 5 giây (R1): nhiệt độ + độ ẩm không khí (DHT11), độ ẩm đất
+   - Kiểm tra từng giá trị, giá trị lỗi được đánh dấu để ESP32 không gửi lên (NV13)
    - Nhận lệnh bật/tắt máy bơm từ ESP32-S3 qua I2C, điều khiển bơm bằng relay
 
    Đấu nối:
@@ -10,10 +11,10 @@
      Cảm biến đất VCC  -> D8   (chỉ cấp điện lúc đo để đầu dò đỡ bị ăn mòn), GND -> GND
      I2C: SDA = A4, SCL = A5 (nối sang ESP32 GPIO5, GPIO6 qua module chuyển mức)
 
-   Giao thức:
-     ESP32 GHI 2 byte : [0x01 (CMD_PUMP), 0 hoặc 1]          -> tắt/bật bơm
-     ESP32 ĐỌC 5 byte : [trạng thái DHT, nhiệt độ x10 byte cao, byte thấp, độ ẩm đất %, bơm]
-        trạng thái: 0 = chưa có dữ liệu, 1 = OK, 2 = lỗi đọc DHT11
+   Giao thức I2C:
+     ESP32 GHI 2 byte : [0x01 (CMD_PUMP), 0 hoặc 1]   -> tắt/bật bơm
+     ESP32 ĐỌC 6 byte : [cờ, nhiệt độ x10 byte cao, byte thấp, độ ẩm không khí %, độ ẩm đất %, bơm]
+       cờ: bit 7 = đã có số đo, bit 0 = DHT11 hợp lệ, bit 1 = cảm biến đất hợp lệ
 */
 #include <Wire.h>
 #include <DHT.h>
@@ -35,17 +36,17 @@
 #define SOIL_WET_RAW  350    // giá trị thô khi đất ướt sũng (hoặc nhúng nước)
 
 #define CMD_PUMP      0x01
-#define ST_NO_DATA    0
-#define ST_OK         1
-#define ST_ERROR      2
+#define F_HAS_DATA    0x80   // các bit trong byte cờ
+#define F_DHT_OK      0x01
+#define F_SOIL_OK     0x02
 
-const unsigned long READ_INTERVAL = 2000;   // đọc cảm biến mỗi 2 giây
+const unsigned long READ_INTERVAL = 5000;   // R1: đọc cảm biến mỗi 5 giây
 const unsigned long MAX_PUMP_MS   = 60000;  // an toàn: bơm tự tắt sau 60 giây nếu không có lệnh tắt
 
 DHT dht(DHTPIN, DHTTYPE);
 
 // Bộ đệm gửi cho master. Được đọc trong ngắt I2C nên khai báo volatile
-volatile uint8_t txBuf[5] = {ST_NO_DATA, 0, 0, 0, 0};
+volatile uint8_t txBuf[6] = {0, 0, 0, 0, 0, 0};
 volatile int8_t pendingPump = -1;   // -1: không có lệnh mới, 0/1: lệnh vừa nhận
 
 bool pumpOn = false;
@@ -62,7 +63,7 @@ void onI2CReceive(int howMany) {
 }
 
 void onI2CRequest() {
-  Wire.write((const uint8_t *)txBuf, 5);
+  Wire.write((const uint8_t *)txBuf, 6);
 }
 // --------------------------------------------------
 
@@ -71,12 +72,13 @@ void setPump(bool on) {
   digitalWrite(RELAY_PIN, on ? RELAY_ON : RELAY_OFF);
   if (on) pumpStartedAt = millis();
   noInterrupts();
-  txBuf[4] = on ? 1 : 0;
+  txBuf[5] = on ? 1 : 0;
   interrupts();
   Serial.print("BOM: ");
   Serial.println(on ? "CHAY" : "TAT");
 }
 
+// Trả về độ ẩm đất 0..100 %, hoặc -1 nếu giá trị thô bất thường (đứt dây, chập mạch)
 int readSoilPercent() {
   digitalWrite(SOIL_PWR_PIN, HIGH);       // cấp điện cho cảm biến
   delay(10);                              // chờ điện áp ổn định
@@ -84,6 +86,7 @@ int readSoilPercent() {
   digitalWrite(SOIL_PWR_PIN, LOW);        // ngắt điện
   Serial.print("Dat (tho): ");
   Serial.print(raw);
+  if (raw < 50 || raw > 1020) return -1;  // sát 0 hoặc sát 1023: cảm biến hỏng hoặc rút dây
   int percent = map(raw, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
   return constrain(percent, 0, 100);
 }
@@ -123,23 +126,32 @@ void loop() {
     setPump(false);
   }
 
-  // 3. Đọc cảm biến định kỳ và cập nhật bộ đệm gửi
-  if (millis() - lastRead >= READ_INTERVAL) {
+  // 3. Đọc cảm biến mỗi 5 giây, kiểm tra hợp lệ rồi cập nhật bộ đệm gửi
+  if (lastRead == 0 || millis() - lastRead >= READ_INTERVAL) {
     lastRead = millis();
     int soil = readSoilPercent();
     float t = dht.readTemperature();
+    float h = dht.readHumidity();
+
+    // DHT11 đo được 0..50 °C và 20..90 %; ngoài khoảng rộng hơn một chút coi là lỗi
+    bool dhtOk  = !isnan(t) && !isnan(h) && t >= -5 && t <= 60 && h >= 5 && h <= 100;
+    bool soilOk = soil >= 0;
 
     Serial.print("  Do am dat: ");
-    Serial.print(soil);
+    if (soilOk) Serial.print(soil); else Serial.print("LOI");
     Serial.print("%  Nhiet do: ");
-    Serial.println(t, 1);
+    if (dhtOk) Serial.print(t, 1); else Serial.print("LOI");
+    Serial.print("  Do am KK: ");
+    if (dhtOk) Serial.println(h, 0); else Serial.println("LOI");
 
-    int16_t t10 = isnan(t) ? 0 : (int16_t)round(t * 10);
+    int16_t t10 = dhtOk ? (int16_t)round(t * 10) : 0;
+    uint8_t flags = F_HAS_DATA | (dhtOk ? F_DHT_OK : 0) | (soilOk ? F_SOIL_OK : 0);
     noInterrupts();                       // cập nhật các byte cùng lúc
-    txBuf[0] = isnan(t) ? ST_ERROR : ST_OK;
+    txBuf[0] = flags;
     txBuf[1] = (uint8_t)(t10 >> 8);
     txBuf[2] = (uint8_t)(t10 & 0xFF);
-    txBuf[3] = (uint8_t)soil;
+    txBuf[3] = dhtOk ? (uint8_t)round(h) : 0;
+    txBuf[4] = soilOk ? (uint8_t)soil : 0;
     interrupts();
   }
 }

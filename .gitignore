@@ -6,3 +6,6 @@ node_modules/
 
 # Mật khẩu WiFi của ESP32
 esp32_s3_mqtt/secrets.h
+
+# Dữ liệu PGlite khi chạy thử trên máy
+pgdata/

@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* thuộc tính hidden luôn thắng các lớp display khác */
 body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6f9; color: #1f2937; }
 header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center;
          padding: 16px 20px; background: #1e3a8a; color: #fff; }
@@ -28,11 +29,44 @@ input[type=number] { width: 90px; padding: 6px; }
 button.primary { padding: 10px 18px; border: 0; border-radius: 8px; background: #2563eb; color: #fff;
                  font-size: 15px; cursor: pointer; }
 button.primary:disabled { background: #9ca3af; cursor: not-allowed; }
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; text-align: center;
-         font-size: 13px; color: #6b7280; }
-.stats b { display: block; font-size: 18px; color: #1f2937; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: left; }
 .bar { height: 10px; background: #e5e7eb; border-radius: 999px; overflow: hidden; margin: 4px 0 8px; }
 .bar div { height: 100%; width: 0; background: #16a34a; transition: width .4s; }
 .bar div.dry { background: #ea580c; }
+
+/* Đăng nhập */
+.login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+.login form { max-width: 360px; width: 100%; flex: none; }
+.login h1 { font-size: 20px; margin: 0 0 12px; }
+.login label { display: block; margin: 10px 0; font-size: 14px; color: #4b5563; }
+.login input { display: block; width: 100%; padding: 9px; margin-top: 4px; font-size: 15px; }
+.login button { width: 100%; margin-top: 8px; }
+
+/* Thanh trên cùng */
+header select { padding: 4px 6px; border-radius: 6px; border: 0; }
+.badges { flex-wrap: wrap; align-items: center; }
+.user { font-size: 13px; opacity: .9; }
+button.link { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font-size: 13px; padding: 0; }
+header button.link { color: #fff; }
+td button.link { color: #2563eb; }
+button.link.danger { color: #dc2626; }
+.admin-only { display: none; }
+body.is-admin .admin-only { display: inline-block; }
+
+/* Cảnh báo và thông báo */
+#alerts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.alert { background: #fef3c7; border-left: 4px solid #d97706; color: #92400e; padding: 10px 14px; border-radius: 6px; font-size: 14px; }
+.error { color: #dc2626; font-size: 14px; }
+#noDevice { margin-bottom: 16px; }
+
+/* Biểu mẫu, bảng */
+.wrap { flex-wrap: wrap; }
+.row input:not([type=checkbox]):not([type=number]), .row select { padding: 7px; }
+button.primary.small { padding: 7px 14px; font-size: 14px; }
+.stats-table { margin-top: 12px; }
+.stats-table td:not(:first-child), .stats-table th:not(:first-child) { text-align: center; }
+.st-ok { color: #16a34a; }
+.st-failed, .st-timeout { color: #dc2626; }
+.st-pending { color: #d97706; }
+code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }

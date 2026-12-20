@@ -7,94 +7,170 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Hệ thống tưới cây tự động</h1>
-    <div class="badges">
-      <span id="backendBadge" class="badge off">Backend: đang nối...</span>
-      <span id="deviceBadge" class="badge off">ESP32: offline</span>
-    </div>
-  </header>
+  <!-- ĐĂNG NHẬP (NV6) -->
+  <section id="loginView" class="login">
+    <form id="loginForm" class="card">
+      <h1>Hệ thống tưới cây tự động</h1>
+      <label>Tên đăng nhập <input id="loginUser" autocomplete="username" required></label>
+      <label>Mật khẩu <input id="loginPass" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Đăng nhập</button>
+      <p class="error" id="loginMsg"></p>
+    </form>
+  </section>
 
-  <nav>
-    <button data-tab="dashboard" class="active">Dashboard</button>
-    <button data-tab="setup">Setup</button>
-    <button data-tab="analytics">Analytics</button>
-  </nav>
+  <div id="appView" hidden>
+    <header>
+      <h1>Hệ thống tưới cây tự động</h1>
+      <div class="badges">
+        <select id="deviceSelect" title="Chọn thiết bị"></select>
+        <span id="backendBadge" class="badge off">Backend: đang nối...</span>
+        <span id="deviceBadge" class="badge off">Thiết bị: offline</span>
+        <span id="userInfo" class="user"></span>
+        <button id="logoutBtn" class="link">Đăng xuất</button>
+      </div>
+    </header>
 
-  <main>
-    <!-- DASHBOARD: số liệu hiện tại + bật/tắt bơm -->
-    <section id="dashboard" class="tab active">
-      <div class="card">
-        <h2>Độ ẩm đất</h2>
-        <p class="big"><span id="soil">--</span> %</p>
-        <div class="bar"><div id="soilBar"></div></div>
-        <p class="muted" id="soilAt">Chưa có dữ liệu</p>
-      </div>
-      <div class="card">
-        <h2>Nhiệt độ không khí</h2>
-        <p class="big"><span id="temp">--</span> °C</p>
-      </div>
-      <div class="card">
-        <h2>Máy bơm</h2>
-        <p class="big" id="pumpText">--</p>
-        <button id="pumpBtn" class="primary" disabled>Bật / Tắt</button>
-        <p class="muted" id="pumpMsg"></p>
-        <p class="muted" id="autoNote" hidden>Đang tưới tự động (xem tab Setup)</p>
-      </div>
-    </section>
+    <nav>
+      <button data-tab="dashboard" class="active">Dashboard</button>
+      <button data-tab="setup">Setup</button>
+      <button data-tab="analytics">Analytics</button>
+      <button data-tab="admin" class="admin-only">Quản trị</button>
+    </nav>
 
-    <!-- SETUP: cấu hình tưới tự động -->
-    <section id="setup" class="tab">
-      <div class="card">
-        <h2>Tưới tự động</h2>
-        <form id="setupForm">
-          <label class="row">
-            <input type="checkbox" id="autoMode">
-            Bật tưới tự động
-          </label>
-          <label class="row">
-            Tưới khi độ ẩm đất dưới (%)
-            <input type="number" id="soilMin" min="5" max="90" step="1" required>
-          </label>
-          <label class="row">
-            Mỗi lần bơm (giây)
-            <input type="number" id="waterSec" min="1" max="30" step="1" required>
-          </label>
-          <p class="muted">Sau mỗi lần bơm, hệ thống chờ 60 giây cho nước ngấm rồi mới đo lại.</p>
-          <button type="submit" class="primary">Lưu</button>
-          <p class="muted" id="setupMsg"></p>
-        </form>
-      </div>
-    </section>
+    <main>
+      <div id="alerts"></div>
+      <p id="noDevice" class="card muted" hidden>Chưa có thiết bị nào. Quản trị viên vào tab <b>Quản trị</b> để khai báo thiết bị.</p>
 
-    <!-- ANALYTICS: lịch sử độ ẩm đất, nhiệt độ + lịch sử tưới -->
-    <section id="analytics" class="tab">
-      <div class="card wide">
-        <div class="row between">
-          <h2>Lịch sử độ ẩm đất và nhiệt độ</h2>
-          <select id="range">
-            <option value="60">1 giờ</option>
-            <option value="360">6 giờ</option>
-            <option value="1440">24 giờ</option>
-          </select>
+      <!-- DASHBOARD (NV8, NV9) -->
+      <section id="dashboard" class="tab active">
+        <div class="card">
+          <h2>Độ ẩm đất</h2>
+          <p class="big"><span id="soil">--</span> %</p>
+          <div class="bar"><div id="soilBar"></div></div>
+          <p class="muted" id="soilAt">Chưa có dữ liệu</p>
         </div>
-        <canvas id="chart" height="130"></canvas>
-        <div class="stats">
-          <div>Độ ẩm thấp nhất<b id="sMin">--</b></div>
-          <div>Độ ẩm cao nhất<b id="sMax">--</b></div>
-          <div>Độ ẩm trung bình<b id="sAvg">--</b></div>
-          <div>Số lần tưới<b id="sWater">--</b></div>
+        <div class="card">
+          <h2>Nhiệt độ không khí</h2>
+          <p class="big"><span id="temp">--</span> °C</p>
         </div>
-      </div>
-      <div class="card wide">
-        <h2>Lịch sử bật/tắt bơm</h2>
-        <table>
-          <thead><tr><th>Thời gian</th><th>Bơm</th><th>Nguồn lệnh</th></tr></thead>
-          <tbody id="pumpEvents"><tr><td colspan="3" class="muted">Chưa có</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-  </main>
+        <div class="card">
+          <h2>Độ ẩm không khí</h2>
+          <p class="big"><span id="hum">--</span> %</p>
+        </div>
+        <div class="card">
+          <h2>Máy bơm</h2>
+          <p class="big" id="pumpText">--</p>
+          <button id="pumpBtn" class="primary" disabled>Bật / Tắt</button>
+          <p class="muted" id="pumpMsg"></p>
+          <p class="muted" id="autoNote" hidden>Đang tưới tự động (xem tab Setup)</p>
+        </div>
+      </section>
+
+      <!-- SETUP: cấu hình tưới tự động -->
+      <section id="setup" class="tab">
+        <div class="card">
+          <h2>Tưới tự động</h2>
+          <form id="setupForm">
+            <label class="row"><input type="checkbox" id="autoMode"> Bật tưới tự động</label>
+            <label class="row">Tưới khi độ ẩm đất dưới (%)
+              <input type="number" id="soilMin" min="5" max="90" step="1" required></label>
+            <label class="row">Mỗi lần bơm (giây)
+              <input type="number" id="waterSec" min="1" max="30" step="1" required></label>
+            <p class="muted">Sau mỗi lần bơm, hệ thống chờ 60 giây cho nước ngấm rồi mới đo lại.</p>
+            <button type="submit" class="primary">Lưu</button>
+            <p class="muted" id="setupMsg"></p>
+          </form>
+        </div>
+      </section>
+
+      <!-- ANALYTICS (NV10): thống kê theo khoảng thời gian -->
+      <section id="analytics" class="tab">
+        <div class="card wide">
+          <div class="row wrap">
+            <label>Khoảng thời gian
+              <select id="range">
+                <option value="60">1 giờ qua</option>
+                <option value="360">6 giờ qua</option>
+                <option value="1440">24 giờ qua</option>
+                <option value="10080">7 ngày qua</option>
+                <option value="custom">Tự chọn...</option>
+              </select>
+            </label>
+            <span id="customRange" hidden>
+              Từ <input type="datetime-local" id="fromTime"> đến <input type="datetime-local" id="toTime">
+            </span>
+            <button id="loadBtn" class="primary small">Xem</button>
+          </div>
+          <canvas id="chart" height="130"></canvas>
+          <table class="stats-table">
+            <thead><tr><th></th><th>Thấp nhất</th><th>Cao nhất</th><th>Trung bình</th></tr></thead>
+            <tbody>
+              <tr><td>Độ ẩm đất (%)</td><td id="soilMinV">--</td><td id="soilMaxV">--</td><td id="soilAvgV">--</td></tr>
+              <tr><td>Nhiệt độ (°C)</td><td id="tempMinV">--</td><td id="tempMaxV">--</td><td id="tempAvgV">--</td></tr>
+              <tr><td>Độ ẩm không khí (%)</td><td id="humMinV">--</td><td id="humMaxV">--</td><td id="humAvgV">--</td></tr>
+            </tbody>
+          </table>
+          <p class="muted"><span id="countV">0</span> lần đo · <span id="waterV">0</span> lần bật bơm thành công</p>
+        </div>
+        <div class="card wide">
+          <h2>Lịch sử lệnh bơm</h2>
+          <table>
+            <thead><tr><th>Thời gian</th><th>Lệnh</th><th>Nguồn</th><th>Người gửi</th><th>Kết quả</th></tr></thead>
+            <tbody id="pumpHistory"><tr><td colspan="5" class="muted">Chưa có</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- QUẢN TRỊ (NV1, NV4, NV5): chỉ quản trị viên -->
+      <section id="admin" class="tab">
+        <div class="card wide">
+          <h2>Thiết bị</h2>
+          <table>
+            <thead><tr><th>Mã</th><th>Tên</th><th>Trạng thái</th><th>WiFi</th><th>Lần cuối</th><th></th></tr></thead>
+            <tbody id="deviceTable"></tbody>
+          </table>
+          <form id="deviceForm" class="row wrap">
+            <input id="newDeviceId" placeholder="Mã thiết bị (vd esp01)" required>
+            <input id="newDeviceName" placeholder="Tên (vd Chậu hoa ban công)">
+            <button type="submit" class="primary small">Khai báo thiết bị</button>
+          </form>
+          <p class="muted">Mã thiết bị phải giống <code>DEVICE_ID</code> trong code ESP32.</p>
+          <p class="error" id="deviceMsg"></p>
+        </div>
+
+        <div class="card wide">
+          <h2>Đổi WiFi cho thiết bị <span id="wifiDeviceName"></span></h2>
+          <p class="muted">Mạng hiện tại: <b id="wifiCurrent">--</b>. Thiết bị thử mạng mới tối đa 20 giây,
+            không vào được thì tự quay về mạng cũ.</p>
+          <form id="wifiForm" class="row wrap">
+            <input id="wifiSsid" placeholder="Tên WiFi mới (2,4 GHz)" maxlength="32" required>
+            <input id="wifiPass" type="password" placeholder="Mật khẩu" maxlength="63" autocomplete="new-password">
+            <button type="submit" class="primary small" id="wifiBtn">Đổi WiFi</button>
+          </form>
+          <p class="muted" id="wifiMsg"></p>
+          <table>
+            <thead><tr><th>Thời gian</th><th>Mạng</th><th>Người gửi</th><th>Kết quả</th></tr></thead>
+            <tbody id="wifiHistory"></tbody>
+          </table>
+        </div>
+
+        <div class="card wide">
+          <h2>Tài khoản</h2>
+          <table>
+            <thead><tr><th>Tên đăng nhập</th><th>Quyền</th><th>Hoạt động</th><th></th></tr></thead>
+            <tbody id="userTable"></tbody>
+          </table>
+          <form id="userForm" class="row wrap">
+            <input id="newUser" placeholder="Tên đăng nhập" required>
+            <input id="newPass" type="password" placeholder="Mật khẩu (ít nhất 6 ký tự)" autocomplete="new-password" required>
+            <select id="newRole"><option value="user">Người dùng</option><option value="admin">Quản trị viên</option></select>
+            <button type="submit" class="primary small">Thêm tài khoản</button>
+          </form>
+          <p class="error" id="userMsg"></p>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js"></script>
