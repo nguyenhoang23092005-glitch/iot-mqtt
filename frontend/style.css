@@ -53,6 +53,7 @@ td button.link { color: #2563eb; }
 button.link.danger { color: #dc2626; }
 .admin-only { display: none; }
 body.is-admin .admin-only { display: inline-block; }
+body:not(.is-admin) #admin { display: none !important; }   /* không phải admin: không bao giờ hiện tab Quản trị */
 
 /* Cảnh báo và thông báo */
 #alerts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }

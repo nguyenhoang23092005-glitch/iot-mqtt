@@ -52,6 +52,26 @@ function logout(message = '') {
   $('appView').hidden = true;
   $('loginView').hidden = false;
   $('loginMsg').textContent = message;
+  resetView();
+}
+
+// Xoá mọi thứ của phiên trước: về tab Dashboard, xoá bảng quản trị, thông báo, biểu đồ.
+// Không làm vậy thì người đăng nhập sau (vd tài khoản người dùng) thấy lại màn hình của admin.
+function resetView() {
+  document.body.classList.remove('is-admin');
+  showTab('dashboard');
+  devices.clear();
+  pumpCmdId = null;
+  wifiCmdId = null;
+  for (const id of ['deviceTable', 'userTable', 'wifiHistory', 'pumpHistory', 'alerts', 'deviceSelect']) $(id).innerHTML = '';
+  for (const id of ['pumpMsg', 'setupMsg', 'wifiMsg', 'deviceMsg', 'userMsg']) $(id).textContent = '';
+  if (chart) { chart.destroy(); chart = null; }
+}
+
+function showTab(name) {
+  document.querySelectorAll('nav button, .tab').forEach((el) => el.classList.remove('active'));
+  document.querySelector(`nav button[data-tab="${name}"]`).classList.add('active');
+  $(name).classList.add('active');
 }
 
 // ---------- HTTP: hàm gọi API dùng chung, tự gửi token ----------
@@ -77,6 +97,7 @@ function start(user) {
   $('loginView').hidden = true;
   $('appView').hidden = false;
   $('userInfo').textContent = `${user.username} (${user.role === 'admin' ? 'quản trị viên' : 'người dùng'})`;
+  resetView();                                          // luôn mở ở Dashboard, không còn dữ liệu phiên trước
   document.body.classList.toggle('is-admin', user.role === 'admin');
   connectSocket();
 }
@@ -232,9 +253,7 @@ $('setupForm').onsubmit = async (e) => {
 // ================= Chuyển tab =================
 document.querySelectorAll('nav button').forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll('nav button, .tab').forEach((el) => el.classList.remove('active'));
-    btn.classList.add('active');
-    $(btn.dataset.tab).classList.add('active');
+    showTab(btn.dataset.tab);
     if (btn.dataset.tab === 'analytics') loadHistory();
     if (btn.dataset.tab === 'admin') { loadUsers(); loadWifiHistory(); }
   };
