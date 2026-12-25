@@ -1,470 +1,634 @@
-// app.js - Chạy trên trình duyệt: HTTP (có token đăng nhập) để đọc/gửi, WebSocket (Socket.IO) để nhận dữ liệu mới ngay
-const API = window.BACKEND_URL || '';                 // "" = cùng địa chỉ với trang web
-const $ = (id) => document.getElementById(id);
-const fmtTime = (ts) => new Date(ts).toLocaleTimeString('vi-VN');
-const fmtDateTime = (ts) => (ts ? new Date(ts).toLocaleString('vi-VN') : '--');
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const SOURCE = { web: 'Web', auto: 'Tự động', device: 'Thiết bị tự đổi' };
-const STATUS = { pending: 'Đang chờ', ok: 'Thành công', failed: 'Thất bại', timeout: 'Quá thời gian' };
+// app.js - Chạy trên trình duyệt
+//
+// Trang web nói chuyện với backend bằng 2 cách:
+//   - HTTP (hàm goiAPI): khi trang muốn gửi hoặc hỏi gì đó, ví dụ đăng nhập, bật bơm, xem lịch sử
+//   - WebSocket (hàm moWebSocket): backend tự đẩy số đo mới xuống, trang không cần tải lại
+//
+// Trang web KHÔNG nói chuyện trực tiếp với ESP32 và không biết gì về MQTT.
 
-// Lưu tạm trong trình duyệt; trình duyệt chặn bộ nhớ thì vẫn chạy, chỉ phải đăng nhập lại khi tải trang
-const store = {
-  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
-  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } },
-  del: (k) => { try { localStorage.removeItem(k); } catch { /* bỏ qua */ } },
-};
+const DIA_CHI_BACKEND = window.BACKEND_URL;       // đặt trong config.js
 
-let token = store.get('token');
-let me = null;                // { id, username, role }
-let socket = null;
-const devices = new Map();    // deviceId -> thông tin thiết bị do backend gửi
-let currentId = store.get('device');
-let backendMqtt = false;
-let pumpCmdId = null;         // lệnh bơm đang chờ phản hồi
-let wifiCmdId = null;
-let chart = null;
+// ---------- Biến toàn cục ----------
+let token = localStorage.getItem('token');        // thẻ đăng nhập, lưu trong trình duyệt để tải lại trang không phải đăng nhập lại
+let nguoiDung = null;                             // { id, username, role }
+let socket = null;                                // kết nối WebSocket
+let danhSach = [];                                // danh sách thiết bị do backend gửi
+let maDangChon = localStorage.getItem('device');  // mã thiết bị đang xem
+let mqttDaNoi = false;                            // backend đã nối được broker chưa
+let dangChoBom = false;                           // vừa bấm nút bơm, đang chờ thiết bị phản hồi
+let bieuDo = null;
 
-const cur = () => devices.get(currentId);
+// ==================== CÁC HÀM NHỎ DÙNG CHUNG ====================
 
-// ================= Đăng nhập =================
-$('loginForm').onsubmit = async (e) => {
-  e.preventDefault();
-  $('loginMsg').textContent = '';
+// Lấy một phần tử trên trang theo id
+function lay(id) {
+  return document.getElementById(id);
+}
+
+function hienChu(id, chu) {
+  lay(id).textContent = chu;
+}
+
+// Hiện thông báo: chữ xám là bình thường, chữ đỏ là lỗi
+function hienThongBao(id, chu, laLoi) {
+  hienChu(id, chu);
+  if (laLoi) {
+    lay(id).className = 'error';
+  } else {
+    lay(id).className = 'muted';
+  }
+}
+
+// Nhãn trạng thái: xanh là tốt, đỏ là không tốt
+function hienNhan(id, tot, chu) {
+  hienChu(id, chu);
+  if (tot) {
+    lay(id).className = 'badge ok';
+  } else {
+    lay(id).className = 'badge off';
+  }
+}
+
+function doiGio(thoiDiem) {
+  if (!thoiDiem) return '--';
+  return new Date(thoiDiem).toLocaleString('vi-VN');
+}
+
+// Đổi số thành chữ. Không có số (cảm biến lỗi) thì hiện "--"
+function doiSo(so, soChuSoLe) {
+  if (so === null) return '--';
+  return so.toFixed(soChuSoLe);
+}
+
+// Thay các ký tự đặc biệt của HTML, để tên do người dùng nhập không chèn được mã lạ vào trang
+function anToan(chu) {
+  return String(chu)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+// Thiết bị đang xem, chưa có thì là undefined
+function thietBiDangChon() {
+  return danhSach.find((tb) => tb.deviceId === maDangChon);
+}
+
+// Gửi yêu cầu HTTP tới backend, kèm token. Backend báo lỗi thì ném lỗi để nơi gọi hiện ra.
+// Ví dụ: await goiAPI('POST', '/api/devices/esp01/pump', { on: true })
+async function goiAPI(phuongThuc, duongDan, duLieu) {
+  const tuyChon = {
+    method: phuongThuc,
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+  };
+  if (duLieu) {
+    tuyChon.body = JSON.stringify(duLieu);
+  }
+  const traLoi = await fetch(DIA_CHI_BACKEND + duongDan, tuyChon);
+  const ketQua = await traLoi.json();
+
+  if (traLoi.status === 401 && nguoiDung) {       // đang dùng mà thẻ hết hạn
+    dangXuat('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại');
+  }
+  if (!traLoi.ok) {
+    throw new Error(ketQua.error);
+  }
+  return ketQua;
+}
+
+// ==================== ĐĂNG NHẬP, ĐĂNG XUẤT ====================
+
+lay('loginForm').onsubmit = async (e) => {
+  e.preventDefault();                             // không cho trình duyệt tải lại trang
+  hienChu('loginMsg', '');
   try {
-    const data = await api('/api/login', { username: $('loginUser').value, password: $('loginPass').value });
-    token = data.token;
-    store.set('token', token);
-    $('loginPass').value = '';
-    start(data.user);
-  } catch (err) {
-    $('loginMsg').textContent = err.message;
-  }
-};
-
-$('logoutBtn').onclick = () => logout();
-
-function logout(message = '') {
-  token = null;
-  me = null;
-  store.del('token');
-  if (socket) socket.disconnect();
-  socket = null;
-  $('appView').hidden = true;
-  $('loginView').hidden = false;
-  $('loginMsg').textContent = message;
-  resetView();
-}
-
-// Xoá mọi thứ của phiên trước: về tab Dashboard, xoá bảng quản trị, thông báo, biểu đồ.
-// Không làm vậy thì người đăng nhập sau (vd tài khoản người dùng) thấy lại màn hình của admin.
-function resetView() {
-  document.body.classList.remove('is-admin');
-  showTab('dashboard');
-  devices.clear();
-  pumpCmdId = null;
-  wifiCmdId = null;
-  for (const id of ['deviceTable', 'userTable', 'wifiHistory', 'pumpHistory', 'alerts', 'deviceSelect']) $(id).innerHTML = '';
-  for (const id of ['pumpMsg', 'setupMsg', 'wifiMsg', 'deviceMsg', 'userMsg']) $(id).textContent = '';
-  if (chart) { chart.destroy(); chart = null; }
-}
-
-function showTab(name) {
-  document.querySelectorAll('nav button, .tab').forEach((el) => el.classList.remove('active'));
-  document.querySelector(`nav button[data-tab="${name}"]`).classList.add('active');
-  $(name).classList.add('active');
-}
-
-// ---------- HTTP: hàm gọi API dùng chung, tự gửi token ----------
-async function api(path, body, method) {
-  const options = { method: method || (body ? 'POST' : 'GET'), headers: {} };
-  if (token) options.headers.Authorization = 'Bearer ' + token;
-  if (body) {
-    options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-  const res = await fetch(API + path, options);
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/api/login') logout('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại');
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
-}
-
-// Mở trang: còn token cũ thì thử dùng lại
-if (token) api('/api/me').then(start).catch(() => logout());
-
-function start(user) {
-  me = user;
-  $('loginView').hidden = true;
-  $('appView').hidden = false;
-  $('userInfo').textContent = `${user.username} (${user.role === 'admin' ? 'quản trị viên' : 'người dùng'})`;
-  resetView();                                          // luôn mở ở Dashboard, không còn dữ liệu phiên trước
-  document.body.classList.toggle('is-admin', user.role === 'admin');
-  connectSocket();
-}
-
-// ================= WebSocket: backend đẩy dữ liệu xuống, trang tự cập nhật (R2) =================
-function connectSocket() {
-  socket = io(API || undefined, { auth: { token } });   // gửi token khi mở kết nối
-  socket.on('connect', () => setBadge('backendBadge', true, 'Backend: đã nối'));
-  socket.on('disconnect', () => { setBadge('backendBadge', false, 'Backend: mất kết nối'); renderAlerts(); });
-  socket.on('connect_error', (err) => {
-    if (err.message === 'unauthorized') logout('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại');
-    else setBadge('backendBadge', false, 'Backend: không nối được');
-  });
-  socket.on('backend', (b) => { backendMqtt = b.mqtt; renderAlerts(); });
-  socket.on('devices', (list) => {
-    devices.clear();
-    list.forEach((d) => devices.set(d.deviceId, d));
-    renderDeviceSelect();
-    renderAll();
-  });
-  socket.on('device', (d) => {
-    devices.set(d.deviceId, d);
-    if (d.deviceId === currentId) renderAll();
-    else renderAdminDevices();
-  });
-  socket.on('reading', (r) => { if (r.deviceId === currentId) addChartPoint(r); });
-  socket.on('pumpResult', (r) => {
-    if (r.cmdId !== pumpCmdId) return;
-    pumpCmdId = null;
-    showMsg('pumpMsg', r.ok ? 'Thiết bị đã xác nhận' : r.error, !r.ok);
-    renderPump();
-  });
-  socket.on('wifiResult', (r) => {
-    if (r.cmdId === wifiCmdId) wifiCmdId = null;
-    if (r.deviceId !== currentId) return;
-    showMsg('wifiMsg', r.ok ? `Đã chuyển sang mạng "${r.ssid}"` : `Không đổi được: ${r.reason || STATUS[r.status]}`, !r.ok);
-    loadWifiHistory();
-  });
-}
-
-// ================= Chọn thiết bị =================
-function renderDeviceSelect() {
-  if (!devices.has(currentId)) currentId = devices.keys().next().value ?? null;
-  $('deviceSelect').innerHTML = [...devices.values()]
-    .map((d) => `<option value="${esc(d.deviceId)}">${esc(d.name)} (${esc(d.deviceId)})</option>`).join('');
-  $('deviceSelect').value = currentId ?? '';
-  $('deviceSelect').hidden = devices.size === 0;
-  $('noDevice').hidden = devices.size > 0;
-}
-
-$('deviceSelect').onchange = () => {
-  currentId = $('deviceSelect').value;
-  store.set('device', currentId);
-  $('pumpMsg').textContent = '';
-  $('wifiMsg').textContent = '';
-  renderAll();
-  if ($('analytics').classList.contains('active')) loadHistory();
-};
-
-function renderAll() {
-  renderAlerts();
-  renderDashboard();
-  renderSetup();
-  renderAdminDevices();
-}
-
-// ================= Cảnh báo (R3, NV11, NV13) =================
-function renderAlerts() {
-  const d = cur();
-  const list = [];
-  if (socket && !socket.connected) list.push('Mất kết nối tới backend, dữ liệu đang hiển thị có thể đã cũ');
-  else if (!backendMqtt) list.push('Backend chưa nối được MQTT broker');
-  if (d) {
-    if (!d.online) list.push(`Thiết bị ${d.name} đang OFFLINE`);
-    else if (d.noData) list.push('Đã hơn 30 giây không nhận được số đo từ thiết bị');
-    if (d.online && d.lastData && d.tempErr) list.push('Cảm biến DHT11 (nhiệt độ, độ ẩm không khí) đang lỗi');
-    if (d.online && d.lastData && d.soilErr) list.push('Cảm biến độ ẩm đất đang lỗi');
-  }
-  $('alerts').innerHTML = list.map((m) => `<div class="alert">${esc(m)}</div>`).join('');
-  setBadge('deviceBadge', !!d?.online, d ? `Thiết bị: ${d.online ? 'online' : 'offline'}` : 'Chưa có thiết bị');
-}
-
-// ================= Dashboard =================
-function renderDashboard() {
-  const d = cur();
-  const okTemp = d && !d.tempErr;                     // cảm biến đang lỗi: không hiện số cũ
-  const okSoil = d && !d.soilErr;
-  $('soil').textContent = okSoil ? d.soil ?? '--' : '--';
-  $('soilBar').style.width = (d?.soil ?? 0) + '%';
-  $('soilBar').className = d && d.soil !== null && d.soil < d.soilMin ? 'dry' : '';   // dưới ngưỡng: thanh màu cam
-  $('soilAt').textContent = d?.lastData ? 'Cập nhật lúc ' + fmtTime(d.lastData) : 'Chưa có dữ liệu';
-  $('temp').textContent = okTemp && d.temp !== null ? d.temp.toFixed(1) : '--';
-  $('hum').textContent = okTemp ? d.hum ?? '--' : '--';
-  renderPump();
-}
-
-function renderPump() {
-  const d = cur();
-  const on = d?.pump;
-  $('pumpText').textContent = on === null || on === undefined ? '--' : on ? 'Đang BƠM' : 'Đang TẮT';
-  $('pumpText').className = 'big ' + (on ? 'on' : '');
-  $('pumpBtn').disabled = !d || !d.online || on === null || d.auto || !!pumpCmdId;
-  $('pumpBtn').textContent = on ? 'Tắt bơm' : 'Bật bơm';
-  $('autoNote').hidden = !d?.auto;
-}
-
-$('pumpBtn').onclick = async () => {
-  const d = cur();
-  $('pumpBtn').disabled = true;                       // chống bấm liên tục
-  showMsg('pumpMsg', 'Đã gửi lệnh, chờ thiết bị phản hồi (tối đa 5 giây)...');
-  try {
-    const r = await api(`/api/devices/${encodeURIComponent(d.deviceId)}/pump`, { on: !d.pump });
-    pumpCmdId = r.cmdId;                              // kết quả về qua sự kiện pumpResult
-  } catch (err) {
-    showMsg('pumpMsg', err.message, true);
-  }
-  renderPump();
-};
-
-function setBadge(id, ok, text) {
-  $(id).textContent = text;
-  $(id).className = 'badge ' + (ok ? 'ok' : 'off');
-}
-
-function showMsg(id, text, isError = false) {
-  $(id).textContent = text;
-  $(id).className = isError ? 'error' : 'muted';
-}
-
-// ================= Setup =================
-function renderSetup() {
-  const d = cur();
-  if (!d || document.activeElement?.closest('#setupForm')) return;   // đang sửa thì không ghi đè
-  $('autoMode').checked = d.auto;
-  $('soilMin').value = d.soilMin;
-  $('waterSec').value = d.waterSec;
-}
-
-$('setupForm').onsubmit = async (e) => {
-  e.preventDefault();                                 // không tải lại trang
-  try {
-    await api(`/api/devices/${encodeURIComponent(currentId)}/settings`, {
-      auto: $('autoMode').checked,
-      soilMin: Number($('soilMin').value),
-      waterSec: Number($('waterSec').value),
+    const ketQua = await goiAPI('POST', '/api/login', {
+      username: lay('loginUser').value,
+      password: lay('loginPass').value,
     });
-    showMsg('setupMsg', 'Đã lưu');
-  } catch (err) {
-    showMsg('setupMsg', err.message, true);
+    token = ketQua.token;
+    localStorage.setItem('token', token);
+    lay('loginPass').value = '';
+    vaoTrangChinh(ketQua.user);
+  } catch (loi) {
+    hienChu('loginMsg', loi.message);
   }
 };
 
-// ================= Chuyển tab =================
-document.querySelectorAll('nav button').forEach((btn) => {
-  btn.onclick = () => {
-    showTab(btn.dataset.tab);
-    if (btn.dataset.tab === 'analytics') loadHistory();
-    if (btn.dataset.tab === 'admin') { loadUsers(); loadWifiHistory(); }
+lay('logoutBtn').onclick = () => {
+  dangXuat('');
+};
+
+function vaoTrangChinh(user) {
+  nguoiDung = user;
+  xoaManHinhCu();
+  lay('loginView').hidden = true;
+  lay('appView').hidden = false;
+  if (user.role === 'admin') {
+    hienChu('userInfo', user.username + ' (quản trị viên)');
+    document.body.classList.add('is-admin');      // style.css chỉ hiện tab Quản trị khi có lớp này
+  } else {
+    hienChu('userInfo', user.username + ' (người dùng)');
+  }
+  moWebSocket();
+}
+
+function dangXuat(thongBao) {
+  token = null;
+  nguoiDung = null;
+  localStorage.removeItem('token');
+  if (socket) {
+    socket.disconnect();
+    socket = null;
+  }
+  xoaManHinhCu();
+  lay('appView').hidden = true;
+  lay('loginView').hidden = false;
+  hienChu('loginMsg', thongBao);
+}
+
+// Xoá dữ liệu của người đăng nhập trước, để người sau không nhìn thấy
+function xoaManHinhCu() {
+  document.body.classList.remove('is-admin');
+  moTab('dashboard');
+  danhSach = [];
+  dangChoBom = false;
+  ['deviceTable', 'userTable', 'pumpHistory', 'alerts', 'deviceSelect',
+    'pumpMsg', 'setupMsg', 'wifiMsg', 'deviceMsg', 'userMsg'].forEach((id) => {
+    lay(id).innerHTML = '';
+  });
+  if (bieuDo) {
+    bieuDo.destroy();
+    bieuDo = null;
+  }
+}
+
+// ==================== WEBSOCKET: NHẬN DỮ LIỆU MỚI TỪ BACKEND ====================
+
+function moWebSocket() {
+  // io() là hàm của thư viện Socket.IO. Địa chỉ rỗng thì nối về chính nơi đang mở trang
+  socket = io(DIA_CHI_BACKEND || undefined, { auth: { token: token } });
+
+  socket.on('connect', () => {
+    hienNhan('backendBadge', true, 'Backend: đã nối');
+  });
+  socket.on('disconnect', () => {
+    hienNhan('backendBadge', false, 'Backend: mất kết nối');
+  });
+  socket.on('connect_error', (loi) => {
+    if (loi.message === 'unauthorized') {
+      dangXuat('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại');
+    } else {
+      hienNhan('backendBadge', false, 'Backend: không nối được');
+    }
+  });
+
+  // Backend báo tình trạng kết nối với MQTT broker
+  socket.on('backend', (tin) => {
+    mqttDaNoi = tin.mqtt;
+    veCanhBao();
+  });
+
+  // Toàn bộ danh sách thiết bị (lúc vừa mở trang, hoặc khi thêm bớt thiết bị)
+  socket.on('devices', (ds) => {
+    danhSach = ds;
+    dangChoBom = false;
+    veDanhSachChon();
+    veLaiTatCa();
+  });
+
+  // Một thiết bị có thông tin mới (số đo, trạng thái bơm, online/offline)
+  socket.on('device', (moi) => {
+    danhSach = danhSach.map((cu) => {             // thay thiết bị cũ bằng bản mới
+      if (cu.deviceId === moi.deviceId) return moi;
+      return cu;
+    });
+    veLaiTatCa();
+  });
+
+  // Kết quả lệnh bơm: thành công, thất bại, hoặc quá 5 giây
+  socket.on('pumpResult', (ketQua) => {
+    if (!dangChoBom || ketQua.deviceId !== maDangChon) {
+      return;                                     // trang này không bấm nút thì không cần thông báo
+    }
+    dangChoBom = false;
+    if (ketQua.ok) {
+      hienThongBao('pumpMsg', 'Thiết bị đã xác nhận', false);
+    } else {
+      hienThongBao('pumpMsg', ketQua.error, true);
+    }
+    veMayBom();
+  });
+
+  // Kết quả đổi WiFi
+  socket.on('wifiResult', (ketQua) => {
+    if (ketQua.deviceId !== maDangChon || nguoiDung.role !== 'admin') {
+      return;
+    }
+    if (ketQua.ok) {
+      hienThongBao('wifiMsg', 'Đã chuyển sang mạng ' + ketQua.ssid, false);
+    } else {
+      hienThongBao('wifiMsg', 'Không đổi được: ' + ketQua.reason, true);
+    }
+  });
+}
+
+// ==================== CHỌN THIẾT BỊ ====================
+
+function veDanhSachChon() {
+  if (!thietBiDangChon() && danhSach.length > 0) {
+    maDangChon = danhSach[0].deviceId;            // chưa chọn thì lấy thiết bị đầu tiên
+  }
+  let html = '';
+  danhSach.forEach((tb) => {
+    html += '<option value="' + tb.deviceId + '">' + anToan(tb.name) + ' (' + tb.deviceId + ')</option>';
+  });
+  lay('deviceSelect').innerHTML = html;
+  lay('deviceSelect').value = maDangChon;
+  lay('deviceSelect').hidden = (danhSach.length === 0);
+  lay('noDevice').hidden = (danhSach.length > 0);
+}
+
+lay('deviceSelect').onchange = () => {
+  maDangChon = lay('deviceSelect').value;
+  localStorage.setItem('device', maDangChon);
+  dangChoBom = false;
+  hienChu('pumpMsg', '');
+  hienChu('wifiMsg', '');
+  veLaiTatCa();
+  if (lay('analytics').classList.contains('active')) {
+    taiLichSu();
+  }
+};
+
+function veLaiTatCa() {
+  veCanhBao();
+  veSoDo();
+  veMayBom();
+  veCaiDat();
+  if (nguoiDung.role === 'admin') {
+    veBangThietBi();
+  }
+}
+
+// ==================== CẢNH BÁO ====================
+
+function veCanhBao() {
+  const tb = thietBiDangChon();
+  let html = '';
+  function them(chu) {
+    html += '<div class="alert">' + anToan(chu) + '</div>';
+  }
+
+  if (!mqttDaNoi) {
+    them('Backend chưa nối được MQTT broker');
+  }
+  if (!tb) {
+    hienNhan('deviceBadge', false, 'Chưa có thiết bị');
+  } else if (!tb.online) {
+    hienNhan('deviceBadge', false, 'Thiết bị: offline');
+    them('Thiết bị ' + tb.name + ' đang OFFLINE');
+  } else {
+    hienNhan('deviceBadge', true, 'Thiết bị: online');
+    if (tb.noData) them('Đã hơn 30 giây không nhận được số đo từ thiết bị');
+    if (tb.tempErr) them('Cảm biến DHT11 (nhiệt độ, độ ẩm không khí) đang lỗi');
+    if (tb.soilErr) them('Cảm biến độ ẩm đất đang lỗi');
+  }
+  lay('alerts').innerHTML = html;
+}
+
+// ==================== TAB DASHBOARD ====================
+
+function veSoDo() {
+  const tb = thietBiDangChon();
+  if (!tb) {
+    return;
+  }
+  hienChu('soil', doiSo(tb.soil, 0));
+  hienChu('temp', doiSo(tb.temp, 1));
+  hienChu('hum', doiSo(tb.hum, 0));
+
+  // Thanh ngang dài theo phần trăm. Khô hơn ngưỡng thì đổi màu cam (lớp "dry" trong style.css)
+  lay('soilBar').style.width = tb.soil + '%';
+  if (tb.soil !== null && tb.soil < tb.soilMin) {
+    lay('soilBar').className = 'dry';
+  } else {
+    lay('soilBar').className = '';
+  }
+  if (tb.lastData) {
+    hienChu('soilAt', 'Cập nhật lúc ' + doiGio(tb.lastData));
+  } else {
+    hienChu('soilAt', 'Chưa có dữ liệu');
+  }
+}
+
+function veMayBom() {
+  const tb = thietBiDangChon();
+  if (!tb) {
+    lay('pumpBtn').disabled = true;
+    return;
+  }
+  if (tb.pump === 1) {
+    hienChu('pumpText', 'Đang BƠM');
+    lay('pumpText').className = 'big on';
+    hienChu('pumpBtn', 'Tắt bơm');
+  } else if (tb.pump === 0) {
+    hienChu('pumpText', 'Đang TẮT');
+    lay('pumpText').className = 'big';
+    hienChu('pumpBtn', 'Bật bơm');
+  } else {
+    hienChu('pumpText', '--');                    // chưa biết bơm đang thế nào
+  }
+  // Khoá nút khi: offline, chưa biết trạng thái, đang tưới tự động, hoặc đang chờ phản hồi lệnh trước
+  lay('pumpBtn').disabled = !tb.online || tb.pump === null || tb.auto || dangChoBom;
+  lay('autoNote').hidden = !tb.auto;
+}
+
+lay('pumpBtn').onclick = async () => {
+  const tb = thietBiDangChon();
+  const muonBat = (tb.pump === 0);                // bơm đang tắt thì bấm là bật, và ngược lại
+  dangChoBom = true;
+  veMayBom();                                     // khoá nút ngay để không bấm được 2 lần
+  hienThongBao('pumpMsg', 'Đã gửi lệnh, chờ thiết bị phản hồi (tối đa 5 giây)...', false);
+  try {
+    await goiAPI('POST', '/api/devices/' + tb.deviceId + '/pump', { on: muonBat });
+    // Tới đây mới là "đã gửi lệnh". Kết quả thật về sau, qua WebSocket (tin pumpResult)
+  } catch (loi) {
+    dangChoBom = false;                           // backend từ chối (ví dụ thiết bị offline)
+    hienThongBao('pumpMsg', loi.message, true);
+    veMayBom();
+  }
+};
+
+// ==================== TAB SETUP: TƯỚI TỰ ĐỘNG ====================
+
+function veCaiDat() {
+  const tb = thietBiDangChon();
+  // Người dùng đang gõ trong form thì không ghi đè
+  if (!tb || lay('setupForm').contains(document.activeElement)) {
+    return;
+  }
+  lay('autoMode').checked = tb.auto;
+  lay('soilMin').value = tb.soilMin;
+  lay('waterSec').value = tb.waterSec;
+}
+
+lay('setupForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await goiAPI('POST', '/api/devices/' + maDangChon + '/settings', {
+      auto: lay('autoMode').checked,
+      soilMin: Number(lay('soilMin').value),
+      waterSec: Number(lay('waterSec').value),
+    });
+    hienThongBao('setupMsg', 'Đã lưu', false);
+  } catch (loi) {
+    hienThongBao('setupMsg', loi.message, true);
+  }
+};
+
+// ==================== CHUYỂN TAB ====================
+
+function moTab(ten) {
+  document.querySelectorAll('nav button').forEach((nut) => {
+    nut.classList.toggle('active', nut.dataset.tab === ten);
+  });
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.id === ten);
+  });
+}
+
+document.querySelectorAll('nav button').forEach((nut) => {
+  nut.onclick = () => {
+    moTab(nut.dataset.tab);
+    if (nut.dataset.tab === 'analytics') {
+      taiLichSu();
+    }
+    if (nut.dataset.tab === 'admin') {
+      taiTaiKhoan();
+    }
   };
 });
 
-// ================= Analytics (R6) =================
-const toLocalInput = (ts) => new Date(ts - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+// ==================== TAB ANALYTICS: BIỂU ĐỒ VÀ THỐNG KÊ ====================
 
-$('range').onchange = () => {
-  const custom = $('range').value === 'custom';
-  $('customRange').hidden = !custom;
-  if (custom && !$('fromTime').value) {
-    $('toTime').value = toLocalInput(Date.now());
-    $('fromTime').value = toLocalInput(Date.now() - 86_400_000);
+lay('range').onchange = () => {
+  const tuChon = (lay('range').value === 'custom');
+  lay('customRange').hidden = !tuChon;
+  if (!tuChon) {
+    taiLichSu();
   }
-  if (!custom) loadHistory();
 };
-$('loadBtn').onclick = () => loadHistory();
 
-function selectedRange() {
-  if ($('range').value === 'custom') {
-    return { from: new Date($('fromTime').value).getTime(), to: new Date($('toTime').value).getTime() };
-  }
-  const to = Date.now();
-  return { from: to - Number($('range').value) * 60_000, to };
-}
+lay('loadBtn').onclick = () => {
+  taiLichSu();
+};
 
-async function loadHistory() {
-  if (!currentId) return;
-  const { from, to } = selectedRange();
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return;
-  try {
-    const data = await api(`/api/devices/${encodeURIComponent(currentId)}/history?from=${from}&to=${to}`);
-    drawChart(data.points, to - from > 86_400_000);
-    const s = data.stats;
-    const show = (v, digits = 0) => (v === null ? '--' : Number(v).toFixed(digits));
-    for (const k of ['soil', 'hum']) {
-      $(k + 'MinV').textContent = show(s[k + 'Min']);
-      $(k + 'MaxV').textContent = show(s[k + 'Max']);
-      $(k + 'AvgV').textContent = show(s[k + 'Avg']);
-    }
-    $('tempMinV').textContent = show(s.tempMin, 1);
-    $('tempMaxV').textContent = show(s.tempMax, 1);
-    $('tempAvgV').textContent = show(s.tempAvg, 1);
-    $('countV').textContent = s.count;
-    $('waterV').textContent = s.waterings;
-    $('pumpHistory').innerHTML = data.commands.length
-      ? data.commands.map((c) => `<tr><td>${fmtDateTime(c.createdAt)}</td><td>${c.state ? 'Bật' : 'Tắt'}</td>
-          <td>${SOURCE[c.source] || esc(c.source)}</td><td>${esc(c.username || '-')}</td>
-          <td class="st-${c.status}">${STATUS[c.status] || esc(c.status)}</td></tr>`).join('')
-      : '<tr><td colspan="5" class="muted">Chưa có</td></tr>';
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-let chartLong = false;
-function drawChart(points, long) {
-  chartLong = long;
-  const label = (ts) => (long ? new Date(ts).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : fmtTime(ts));
-  const labels = points.map((p) => label(p.ts));
-  const sets = [points.map((p) => p.soil), points.map((p) => p.temp), points.map((p) => p.hum)];
-  if (chart) {                                        // đã có biểu đồ: chỉ thay dữ liệu
-    chart.data.labels = labels;
-    sets.forEach((data, i) => { chart.data.datasets[i].data = data; });
-    chart.update();
+async function taiLichSu() {
+  if (!maDangChon) {
     return;
   }
-  const line = (labelText, data, color, axis) => ({ label: labelText, data, borderColor: color, yAxisID: axis, pointRadius: 0, tension: 0.3, spanGaps: true });
-  chart = new Chart($('chart'), {
+  // Khoảng thời gian cần xem, tính bằng mili giây
+  let den = Date.now();
+  let tu = den - Number(lay('range').value) * 60000;     // ô chọn tính bằng phút
+  if (lay('range').value === 'custom') {
+    tu = new Date(lay('fromTime').value).getTime();
+    den = new Date(lay('toTime').value).getTime();
+    if (!tu || !den) {
+      alert('Hãy chọn đủ thời điểm bắt đầu và kết thúc');
+      return;
+    }
+  }
+
+  try {
+    const kq = await goiAPI('GET', '/api/devices/' + maDangChon + '/history?from=' + tu + '&to=' + den);
+    veBieuDo(kq.points);
+    veThongKe(kq.stats);
+    veLichSuBom(kq.commands);
+  } catch (loi) {
+    alert(loi.message);
+  }
+}
+
+function veThongKe(tk) {
+  hienChu('soilMinV', doiSo(tk.soilMin, 0));
+  hienChu('soilMaxV', doiSo(tk.soilMax, 0));
+  hienChu('soilAvgV', doiSo(tk.soilAvg, 0));
+  hienChu('tempMinV', doiSo(tk.tempMin, 1));
+  hienChu('tempMaxV', doiSo(tk.tempMax, 1));
+  hienChu('tempAvgV', doiSo(tk.tempAvg, 1));
+  hienChu('humMinV', doiSo(tk.humMin, 0));
+  hienChu('humMaxV', doiSo(tk.humMax, 0));
+  hienChu('humAvgV', doiSo(tk.humAvg, 0));
+  hienChu('countV', tk.count);
+}
+
+const TEN_NGUON = { web: 'Web', auto: 'Tự động', device: 'Thiết bị tự đổi' };
+const TEN_KET_QUA = { pending: 'Đang chờ', ok: 'Thành công', failed: 'Thất bại', timeout: 'Quá thời gian' };
+
+function veLichSuBom(cacLenh) {
+  let html = '';
+  cacLenh.forEach((lenh) => {
+    let viec = 'Tắt';
+    if (lenh.state === 1) viec = 'Bật';
+    html += '<tr><td>' + doiGio(lenh.createdAt) + '</td><td>' + viec + '</td>'
+      + '<td>' + TEN_NGUON[lenh.source] + '</td><td>' + anToan(lenh.username || '-') + '</td>'
+      + '<td class="st-' + lenh.status + '">' + TEN_KET_QUA[lenh.status] + '</td></tr>';
+  });
+  lay('pumpHistory').innerHTML = html;
+}
+
+// Vẽ biểu đồ bằng thư viện Chart.js: 3 đường, trục trái là %, trục phải là °C
+function veBieuDo(cacDiem) {
+  if (bieuDo) {
+    bieuDo.destroy();                             // xoá biểu đồ cũ rồi vẽ lại
+  }
+  bieuDo = new Chart(lay('chart'), {
     type: 'line',
     data: {
-      labels,
+      labels: cacDiem.map((d) => doiGio(d.ts)),
       datasets: [
-        line('Độ ẩm đất (%)', sets[0], '#16a34a', 'yPct'),
-        line('Nhiệt độ (°C)', sets[1], '#ea580c', 'yTemp'),
-        line('Độ ẩm không khí (%)', sets[2], '#2563eb', 'yPct'),
+        { label: 'Độ ẩm đất (%)', data: cacDiem.map((d) => d.soil), borderColor: '#16a34a', yAxisID: 'phanTram', pointRadius: 0 },
+        { label: 'Nhiệt độ (°C)', data: cacDiem.map((d) => d.temp), borderColor: '#ea580c', yAxisID: 'nhietDo', pointRadius: 0 },
+        { label: 'Độ ẩm không khí (%)', data: cacDiem.map((d) => d.hum), borderColor: '#2563eb', yAxisID: 'phanTram', pointRadius: 0 },
       ],
     },
     options: {
       animation: false,
       scales: {
         x: { ticks: { maxTicksLimit: 8 } },
-        yPct: { position: 'left', min: 0, max: 100, title: { display: true, text: '%' } },
-        yTemp: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: '°C' } },
+        phanTram: { position: 'left', min: 0, max: 100 },
+        nhietDo: { position: 'right' },
       },
     },
   });
 }
 
-function addChartPoint(r) {                           // điểm mới từ WebSocket: thêm vào cuối biểu đồ
-  if (!chart || chartLong || $('range').value === 'custom' || !$('analytics').classList.contains('active')) return;
-  chart.data.labels.push(fmtTime(r.ts));
-  chart.data.datasets[0].data.push(r.soil);
-  chart.data.datasets[1].data.push(r.temp);
-  chart.data.datasets[2].data.push(r.hum);
-  chart.update();
-}
+// ==================== TAB QUẢN TRỊ: THIẾT BỊ ====================
 
-// ================= Quản trị: thiết bị (NV1) =================
-function renderAdminDevices() {
-  if (me?.role !== 'admin') return;
-  $('deviceTable').innerHTML = [...devices.values()].map((d) => `<tr>
-      <td><code>${esc(d.deviceId)}</code></td><td>${esc(d.name)}</td>
-      <td><span class="badge ${d.online ? 'ok' : 'off'}">${d.online ? 'online' : 'offline'}</span></td>
-      <td>${esc(d.wifiSsid || '--')}</td><td>${fmtDateTime(d.lastData)}</td>
-      <td><button class="link danger" data-del="${esc(d.deviceId)}">Xoá</button></td></tr>`).join('')
-    || '<tr><td colspan="6" class="muted">Chưa có thiết bị</td></tr>';
-  const d = cur();
-  $('wifiDeviceName').textContent = d ? `${d.name} (${d.deviceId})` : '';
-  $('wifiCurrent').textContent = d?.wifiSsid || '--';
-  $('wifiBtn').disabled = !d || !d.online || d.wifiPending;
-}
+function veBangThietBi() {
+  let html = '';
+  danhSach.forEach((tb) => {
+    let nhan = '<span class="badge off">offline</span>';
+    if (tb.online) nhan = '<span class="badge ok">online</span>';
+    html += '<tr><td>' + tb.deviceId + '</td><td>' + anToan(tb.name) + '</td><td>' + nhan + '</td>'
+      + '<td>' + anToan(tb.wifiSsid || '--') + '</td><td>' + doiGio(tb.lastData) + '</td>'
+      + '<td><button class="link danger" onclick="xoaThietBi(\'' + tb.deviceId + '\')">Xoá</button></td></tr>';
+  });
+  lay('deviceTable').innerHTML = html;
 
-$('deviceTable').onclick = async (e) => {
-  const id = e.target.dataset.del;
-  if (!id || !confirm(`Xoá thiết bị ${id}? Toàn bộ số đo và lịch sử của thiết bị này sẽ bị xoá.`)) return;
-  try {
-    await api(`/api/devices/${encodeURIComponent(id)}`, null, 'DELETE');
-  } catch (err) {
-    showMsg('deviceMsg', err.message, true);
+  const tb = thietBiDangChon();
+  if (tb) {
+    hienChu('wifiDeviceName', tb.name + ' (' + tb.deviceId + ')');
+    hienChu('wifiCurrent', tb.wifiSsid || '--');
   }
-};
+  lay('wifiBtn').disabled = !tb || !tb.online || tb.wifiPending;
+}
 
-$('deviceForm').onsubmit = async (e) => {
+async function xoaThietBi(id) {
+  if (!confirm('Xoá thiết bị ' + id + '? Toàn bộ số đo và lịch sử của thiết bị này sẽ bị xoá.')) {
+    return;
+  }
+  try {
+    await goiAPI('DELETE', '/api/devices/' + id);
+  } catch (loi) {
+    hienThongBao('deviceMsg', loi.message, true);
+  }
+}
+
+lay('deviceForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    const d = await api('/api/devices', { deviceId: $('newDeviceId').value, name: $('newDeviceName').value });
-    $('newDeviceId').value = '';
-    $('newDeviceName').value = '';
-    showMsg('deviceMsg', `Đã khai báo ${d.deviceId}`);
-    if (!currentId) { currentId = d.deviceId; store.set('device', currentId); }
-  } catch (err) {
-    showMsg('deviceMsg', err.message, true);
+    await goiAPI('POST', '/api/devices', { deviceId: lay('newDeviceId').value, name: lay('newDeviceName').value });
+    lay('deviceForm').reset();                    // xoá trắng các ô nhập
+    hienThongBao('deviceMsg', 'Đã khai báo thiết bị', false);
+  } catch (loi) {
+    hienThongBao('deviceMsg', loi.message, true);
   }
 };
 
-// ================= Quản trị: đổi WiFi (NV4) =================
-$('wifiForm').onsubmit = async (e) => {
+// ==================== TAB QUẢN TRỊ: ĐỔI WIFI ====================
+
+lay('wifiForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    const r = await api(`/api/devices/${encodeURIComponent(currentId)}/wifi`, { ssid: $('wifiSsid').value, pass: $('wifiPass').value });
-    wifiCmdId = r.cmdId;
-    $('wifiPass').value = '';
-    showMsg('wifiMsg', 'Đã gửi, thiết bị đang thử mạng mới (chờ tối đa 90 giây)...');
-    loadWifiHistory();
-  } catch (err) {
-    showMsg('wifiMsg', err.message, true);
+    await goiAPI('POST', '/api/devices/' + maDangChon + '/wifi', { ssid: lay('wifiSsid').value, pass: lay('wifiPass').value });
+    lay('wifiPass').value = '';
+    hienThongBao('wifiMsg', 'Đã gửi, thiết bị đang thử mạng mới (chờ tối đa 90 giây)...', false);
+  } catch (loi) {
+    hienThongBao('wifiMsg', loi.message, true);
   }
 };
 
-async function loadWifiHistory() {
-  if (me?.role !== 'admin' || !currentId) return;
+// ==================== TAB QUẢN TRỊ: TÀI KHOẢN ====================
+
+async function taiTaiKhoan() {
   try {
-    const data = await api(`/api/devices/${encodeURIComponent(currentId)}/history?from=${Date.now() - 60_000}`);
-    $('wifiHistory').innerHTML = data.wifi.map((w) => `<tr><td>${fmtDateTime(w.createdAt)}</td><td>${esc(w.ssid)}</td>
-        <td>${esc(w.username || '-')}</td><td class="st-${w.status}" title="${esc(w.reason || '')}">${STATUS[w.status] || esc(w.status)}</td></tr>`).join('')
-      || '<tr><td colspan="4" class="muted">Chưa có</td></tr>';
-  } catch (err) {
-    console.error(err);
+    veBangTaiKhoan(await goiAPI('GET', '/api/users'));
+  } catch (loi) {
+    hienThongBao('userMsg', loi.message, true);
   }
 }
 
-// ================= Quản trị: tài khoản (NV5) =================
-async function loadUsers() {
-  if (me?.role !== 'admin') return;
+function veBangTaiKhoan(cacTaiKhoan) {
+  let html = '';
+  cacTaiKhoan.forEach((u) => {
+    let chonAdmin = '';
+    let danhDau = '';
+    if (u.role === 'admin') chonAdmin = 'selected';
+    if (u.active) danhDau = 'checked';
+    html += '<tr><td>' + anToan(u.username) + '</td>'
+      + '<td><select onchange="suaTaiKhoan(' + u.id + ', { role: this.value })">'
+      + '<option value="user">Người dùng</option><option value="admin" ' + chonAdmin + '>Quản trị viên</option></select></td>'
+      + '<td><input type="checkbox" ' + danhDau + ' onchange="suaTaiKhoan(' + u.id + ', { active: this.checked })"></td>'
+      + '<td><button class="link" onclick="datLaiMatKhau(' + u.id + ')">Đặt lại mật khẩu</button></td></tr>';
+  });
+  lay('userTable').innerHTML = html;
+}
+
+// thayDoi là một trong: { role: ... }, { active: ... }, { password: ... }
+async function suaTaiKhoan(id, thayDoi) {
   try {
-    renderUsers(await api('/api/users'));
-  } catch (err) {
-    showMsg('userMsg', err.message, true);
+    veBangTaiKhoan(await goiAPI('PATCH', '/api/users/' + id, thayDoi));
+    hienThongBao('userMsg', 'Đã lưu', false);
+  } catch (loi) {
+    await taiTaiKhoan();                          // vẽ lại bảng theo giá trị cũ
+    hienThongBao('userMsg', loi.message, true);
   }
 }
 
-function renderUsers(users) {
-  $('userTable').innerHTML = users.map((u) => `<tr data-id="${u.id}">
-      <td>${esc(u.username)}${u.id === me.id ? ' (bạn)' : ''}</td>
-      <td><select data-act="role"><option value="user" ${u.role === 'user' ? 'selected' : ''}>Người dùng</option>
-          <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Quản trị viên</option></select></td>
-      <td><input type="checkbox" data-act="active" ${u.active ? 'checked' : ''}></td>
-      <td><button class="link" data-act="pass">Đặt lại mật khẩu</button></td></tr>`).join('');
-}
-
-async function updateUser(id, change) {
-  try {
-    renderUsers(await api(`/api/users/${id}`, change, 'PATCH'));
-    showMsg('userMsg', 'Đã lưu');
-  } catch (err) {
-    showMsg('userMsg', err.message, true);
-    loadUsers();                                      // trả lại giá trị cũ trên bảng
+function datLaiMatKhau(id) {
+  const matKhau = prompt('Mật khẩu mới (ít nhất 6 ký tự):');
+  if (matKhau) {
+    suaTaiKhoan(id, { password: matKhau });
   }
 }
 
-$('userTable').onchange = (e) => {
-  const id = e.target.closest('tr').dataset.id;
-  if (e.target.dataset.act === 'role') updateUser(id, { role: e.target.value });
-  if (e.target.dataset.act === 'active') updateUser(id, { active: e.target.checked });
-};
-$('userTable').onclick = (e) => {
-  if (e.target.dataset.act !== 'pass') return;
-  const password = prompt('Mật khẩu mới (ít nhất 6 ký tự):');
-  if (password) updateUser(e.target.closest('tr').dataset.id, { password });
-};
-
-$('userForm').onsubmit = async (e) => {
+lay('userForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    renderUsers(await api('/api/users', { username: $('newUser').value, password: $('newPass').value, role: $('newRole').value }));
-    $('newUser').value = '';
-    $('newPass').value = '';
-    showMsg('userMsg', 'Đã thêm tài khoản');
-  } catch (err) {
-    showMsg('userMsg', err.message, true);
+    veBangTaiKhoan(await goiAPI('POST', '/api/users', {
+      username: lay('newUser').value,
+      password: lay('newPass').value,
+      role: lay('newRole').value,
+    }));
+    lay('userForm').reset();
+    hienThongBao('userMsg', 'Đã thêm tài khoản', false);
+  } catch (loi) {
+    hienThongBao('userMsg', loi.message, true);
   }
 };
+
+// ==================== KHI VỪA MỞ TRANG ====================
+// Còn token cũ thì hỏi backend xem còn dùng được không, được thì vào thẳng trang chính
+async function moTrang() {
+  if (!token) {
+    return;
+  }
+  try {
+    vaoTrangChinh(await goiAPI('GET', '/api/me'));
+  } catch (loi) {
+    dangXuat('');
+  }
+}
+moTrang();

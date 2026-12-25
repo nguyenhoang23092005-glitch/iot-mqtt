@@ -1,157 +1,207 @@
 /*
-   ARDUINO UNO - HỆ THỐNG TƯỚI CÂY (I2C SLAVE, địa chỉ 0x08)
-   - Đọc cảm biến theo chu kỳ 5 giây (R1): nhiệt độ + độ ẩm không khí (DHT11), độ ẩm đất
-   - Kiểm tra từng giá trị, giá trị lỗi được đánh dấu để ESP32 không gửi lên (NV13)
-   - Nhận lệnh bật/tắt máy bơm từ ESP32-S3 qua I2C, điều khiển bơm bằng relay
+   ARDUINO UNO - HỆ THỐNG TƯỚI CÂY
+
+   Nhiệm vụ của Arduino:
+     1. Cứ 5 giây đọc cảm biến một lần (nhiệt độ, độ ẩm không khí, độ ẩm đất)
+     2. Khi ESP32 hỏi thì trả số đo cho ESP32 qua dây I2C
+     3. Khi ESP32 gửi lệnh thì bật hoặc tắt máy bơm (qua relay)
+     4. Tự tắt bơm nếu bơm chạy quá 60 giây
 
    Đấu nối:
      DHT11 DATA        -> D2
-     Relay IN          -> D7   (relay VCC -> 5V, GND -> GND)
+     Relay IN          -> D7
      Cảm biến đất AO   -> A0
-     Cảm biến đất VCC  -> D8   (chỉ cấp điện lúc đo để đầu dò đỡ bị ăn mòn), GND -> GND
+     Cảm biến đất VCC  -> D8   (chỉ cấp điện lúc đo để que đo đỡ bị ăn mòn)
      I2C: SDA = A4, SCL = A5 (nối sang ESP32 GPIO5, GPIO6 qua module chuyển mức)
 
-   Giao thức I2C:
-     ESP32 GHI 2 byte : [0x01 (CMD_PUMP), 0 hoặc 1]   -> tắt/bật bơm
-     ESP32 ĐỌC 6 byte : [cờ, nhiệt độ x10 byte cao, byte thấp, độ ẩm không khí %, độ ẩm đất %, bơm]
-       cờ: bit 7 = đã có số đo, bit 0 = DHT11 hợp lệ, bit 1 = cảm biến đất hợp lệ
+   Arduino và ESP32 nói chuyện qua I2C:
+     ESP32 hỏi       -> Arduino trả 5 byte: [nhiệt độ phần nguyên, nhiệt độ phần lẻ,
+                                             độ ẩm không khí, độ ẩm đất, bơm]
+                        Ví dụ 27,5 độ, 70 %, 45 %, bơm tắt -> [27, 5, 70, 45, 0]
+                        Số 255 nghĩa là "cảm biến lỗi" (vì không số đo nào lên tới 255)
+     ESP32 ra lệnh   -> gửi 1 byte: 1 = bật bơm, 0 = tắt bơm
 */
 #include <Wire.h>
 #include <DHT.h>
 
-#define I2C_ADDR      0x08
-#define DHTPIN        2
-#define DHTTYPE       DHT11
-#define RELAY_PIN     7
-#define SOIL_PIN      A0
-#define SOIL_PWR_PIN  8
+// ---------- Chân kết nối ----------
+const int CHAN_DHT      = 2;
+const int CHAN_RELAY    = 7;
+const int CHAN_DAT      = A0;
+const int CHAN_NGUON_DAT = 8;
 
-// Đa số module relay 1 kênh màu xanh kích mức THẤP: LOW = đóng relay = bơm chạy.
-// Nếu bơm chạy ngược (lệnh tắt thì chạy), đổi hai dòng dưới cho nhau.
-#define RELAY_ON      LOW
-#define RELAY_OFF     HIGH
+const int DIA_CHI_I2C = 0x08;          // địa chỉ của Arduino trên dây I2C
 
-// Hiệu chuẩn cảm biến đất: đọc giá trị thô trên Serial Monitor khi cắm vào đất khô và khi nhúng nước
-#define SOIL_DRY_RAW  1000   // giá trị thô khi đất khô (hoặc để ngoài không khí)
-#define SOIL_WET_RAW  350    // giá trị thô khi đất ướt sũng (hoặc nhúng nước)
+// Relay này kích mức THẤP: chân D7 ở mức LOW thì bơm chạy.
+// Nếu bơm chạy ngược (lệnh tắt mà lại chạy) thì đổi LOW và HIGH cho nhau.
+const int MUC_BAT_BOM = LOW;
+const int MUC_TAT_BOM = HIGH;
 
-#define CMD_PUMP      0x01
-#define F_HAS_DATA    0x80   // các bit trong byte cờ
-#define F_DHT_OK      0x01
-#define F_SOIL_OK     0x02
+// Hai mốc để đổi số đọc được ra phần trăm (xem trên Serial Monitor rồi chỉnh lại nếu cần)
+const int DAT_KHO = 1000;              // số đọc được khi đất khô
+const int DAT_UOT = 350;               // số đọc được khi đất ướt sũng
 
-const unsigned long READ_INTERVAL = 5000;   // R1: đọc cảm biến mỗi 5 giây
-const unsigned long MAX_PUMP_MS   = 60000;  // an toàn: bơm tự tắt sau 60 giây nếu không có lệnh tắt
+const unsigned long CHU_KY_DO  = 5000;    // đo mỗi 5 giây
+const unsigned long BOM_TOI_DA = 60000;   // bơm chạy tối đa 60 giây
 
-DHT dht(DHTPIN, DHTTYPE);
+const byte LOI = 255;                  // số đặc biệt báo cảm biến lỗi
+const byte KHONG_CO_LENH = 255;        // số đặc biệt báo chưa có lệnh bơm mới
 
-// Bộ đệm gửi cho master. Được đọc trong ngắt I2C nên khai báo volatile
-volatile uint8_t txBuf[6] = {0, 0, 0, 0, 0, 0};
-volatile int8_t pendingPump = -1;   // -1: không có lệnh mới, 0/1: lệnh vừa nhận
+DHT dht(CHAN_DHT, DHT11);
 
-bool pumpOn = false;
-unsigned long lastRead = 0, pumpStartedAt = 0;
+// ---------- Biến toàn cục ----------
+byte soLieu[5] = {LOI, LOI, LOI, LOI, 0};   // 5 byte sẽ trả cho ESP32
 
-// ---------- Hàm ngắt I2C: giữ thật ngắn ----------
-void onI2CReceive(int howMany) {
-  if (howMany >= 2) {
-    uint8_t cmd = Wire.read();
-    uint8_t val = Wire.read();
-    if (cmd == CMD_PUMP) pendingPump = val ? 1 : 0;
-  }
-  while (Wire.available()) Wire.read();   // bỏ các byte thừa
-}
+// Lệnh bơm vừa nhận. Biến này bị thay đổi trong hàm ngắt nhanLenh() nên phải có "volatile",
+// để chương trình luôn đọc giá trị mới nhất
+volatile byte lenhMoi = KHONG_CO_LENH;
 
-void onI2CRequest() {
-  Wire.write((const uint8_t *)txBuf, 6);
-}
-// --------------------------------------------------
+bool bomDangChay = false;
+unsigned long lucBatBom = 0;           // thời điểm bật bơm (mili giây)
+unsigned long lanDoCuoi = 0;           // thời điểm đo gần nhất (mili giây)
 
-void setPump(bool on) {
-  pumpOn = on;
-  digitalWrite(RELAY_PIN, on ? RELAY_ON : RELAY_OFF);
-  if (on) pumpStartedAt = millis();
-  noInterrupts();
-  txBuf[5] = on ? 1 : 0;
-  interrupts();
-  Serial.print("BOM: ");
-  Serial.println(on ? "CHAY" : "TAT");
-}
-
-// Trả về độ ẩm đất 0..100 %, hoặc -1 nếu giá trị thô bất thường (đứt dây, chập mạch)
-int readSoilPercent() {
-  digitalWrite(SOIL_PWR_PIN, HIGH);       // cấp điện cho cảm biến
-  delay(10);                              // chờ điện áp ổn định
-  int raw = analogRead(SOIL_PIN);         // 0..1023, đất càng ướt giá trị càng nhỏ
-  digitalWrite(SOIL_PWR_PIN, LOW);        // ngắt điện
-  Serial.print("Dat (tho): ");
-  Serial.print(raw);
-  if (raw < 50 || raw > 1020) return -1;  // sát 0 hoặc sát 1023: cảm biến hỏng hoặc rút dây
-  int percent = map(raw, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
-  return constrain(percent, 0, 100);
-}
-
+// ==================== KHỞI ĐỘNG (chạy 1 lần) ====================
 void setup() {
   Serial.begin(9600);
-  digitalWrite(RELAY_PIN, RELAY_OFF);     // đặt mức TẮT trước khi bật ngõ ra, bơm không giật lúc khởi động
-  pinMode(RELAY_PIN, OUTPUT);
-  pinMode(SOIL_PWR_PIN, OUTPUT);
-  digitalWrite(SOIL_PWR_PIN, LOW);
-  setPump(false);
+
+  digitalWrite(CHAN_RELAY, MUC_TAT_BOM);   // đặt mức TẮT trước, để bơm không giật lúc cấp điện
+  pinMode(CHAN_RELAY, OUTPUT);
+  pinMode(CHAN_NGUON_DAT, OUTPUT);
+  digitalWrite(CHAN_NGUON_DAT, LOW);
+
+  Wire.begin(DIA_CHI_I2C);                 // vào dây I2C với địa chỉ 0x08 (là slave)
+  digitalWrite(SDA, LOW);                  // tắt điện trở kéo lên 5V bên trong Arduino,
+  digitalWrite(SCL, LOW);                  // vì ESP32 chỉ dùng 3,3V
+  Wire.onRequest(traSoLieu);               // khi ESP32 hỏi     -> tự chạy hàm traSoLieu
+  Wire.onReceive(nhanLenh);                // khi ESP32 gửi lệnh -> tự chạy hàm nhanLenh
 
   dht.begin();
+  delay(1000);                             // chờ DHT11 ổn định sau khi cấp điện
+  docCamBien();                            // đo ngay lần đầu
+  lanDoCuoi = millis();
 
-  Wire.begin(I2C_ADDR);
-  digitalWrite(SDA, LOW);                 // tắt điện trở kéo lên 5V nội của Uno trên A4/A5
-  digitalWrite(SCL, LOW);
-  Wire.onReceive(onI2CReceive);
-  Wire.onRequest(onI2CRequest);
-
-  Serial.println("Arduino tuoi cay - I2C slave 0x08 san sang");
+  Serial.println("Arduino san sang");
 }
 
+// ==================== VÒNG LẶP (chạy mãi) ====================
 void loop() {
-  // 1. Xử lý lệnh bơm nhận được từ ESP32
-  if (pendingPump != -1) {
-    noInterrupts();
-    int8_t v = pendingPump;
-    pendingPump = -1;
-    interrupts();
-    setPump(v == 1);
+  xuLyLenhBom();        // 1. có lệnh bơm mới thì làm
+  kiemTraBomQuaLau();   // 2. bơm chạy quá 60 giây thì tắt
+
+  // 3. đủ 5 giây thì đo lại. Dùng millis() thay cho delay(5000)
+  //    để trong lúc chờ vẫn làm được việc 1 và 2
+  if (millis() - lanDoCuoi >= CHU_KY_DO) {
+    lanDoCuoi = millis();
+    docCamBien();
+  }
+}
+
+// ==================== ĐO CẢM BIẾN ====================
+
+// Đọc cả hai cảm biến rồi cất kết quả vào mảng soLieu
+void docCamBien() {
+  int doAmDat = docDoAmDat();              // 0..100, hoặc 255 nếu lỗi
+  float nhietDo = dht.readTemperature();
+  float doAmKK = dht.readHumidity();
+
+  byte phanNguyen = LOI;
+  byte phanLe = LOI;
+  byte doAm = LOI;
+
+  // isnan() đúng khi thư viện không đọc được DHT11 (ví dụ lỏng dây)
+  if (!isnan(nhietDo) && !isnan(doAmKK) && nhietDo >= 0 && nhietDo <= 60 && doAmKK >= 5 && doAmKK <= 100) {
+    int nhan10 = round(nhietDo * 10);      // 27,5 -> 275
+    phanNguyen = nhan10 / 10;              // 275 chia 10 được 27
+    phanLe = nhan10 % 10;                  // còn dư 5
+    doAm = round(doAmKK);
   }
 
-  // 2. An toàn: bơm chạy quá lâu thì tự tắt (phòng mất mạng đúng lúc đang tưới)
-  if (pumpOn && millis() - pumpStartedAt >= MAX_PUMP_MS) {
-    Serial.println("Bom chay qua lau -> tu tat");
-    setPump(false);
+  noInterrupts();                          // tạm khoá ngắt để ESP32 không lấy số lúc đang ghi dở
+  soLieu[0] = phanNguyen;
+  soLieu[1] = phanLe;
+  soLieu[2] = doAm;
+  soLieu[3] = doAmDat;
+  interrupts();                            // mở lại ngắt
+
+  Serial.print("Nhiet do: ");
+  Serial.print(nhietDo);
+  Serial.print("  Do am KK: ");
+  Serial.print(doAmKK);
+  Serial.print("  Do am dat: ");
+  Serial.println(doAmDat);                 // in 255 nghĩa là lỗi
+}
+
+// Đo độ ẩm đất, trả về phần trăm 0..100, hoặc 255 nếu cảm biến lỗi
+int docDoAmDat() {
+  digitalWrite(CHAN_NGUON_DAT, HIGH);      // cấp điện cho que đo
+  delay(10);                               // chờ điện ổn định
+  int soDoc = analogRead(CHAN_DAT);        // 0..1023, đất càng ướt số càng nhỏ
+  digitalWrite(CHAN_NGUON_DAT, LOW);       // ngắt điện que đo
+
+  Serial.print("So doc cam bien dat: ");
+  Serial.println(soDoc);
+
+  if (soDoc < 50 || soDoc > 1020) {        // sát 0 hoặc sát 1023: đứt dây hoặc chập mạch
+    return LOI;
   }
+  int phanTram = map(soDoc, DAT_KHO, DAT_UOT, 0, 100);   // đổi 1000..350 thành 0..100
+  return constrain(phanTram, 0, 100);      // giữ trong khoảng 0..100
+}
 
-  // 3. Đọc cảm biến mỗi 5 giây, kiểm tra hợp lệ rồi cập nhật bộ đệm gửi
-  if (lastRead == 0 || millis() - lastRead >= READ_INTERVAL) {
-    lastRead = millis();
-    int soil = readSoilPercent();
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
+// ==================== MÁY BƠM ====================
 
-    // DHT11 đo được 0..50 °C và 20..90 %; ngoài khoảng rộng hơn một chút coi là lỗi
-    bool dhtOk  = !isnan(t) && !isnan(h) && t >= -5 && t <= 60 && h >= 5 && h <= 100;
-    bool soilOk = soil >= 0;
+void batBom() {
+  digitalWrite(CHAN_RELAY, MUC_BAT_BOM);
+  bomDangChay = true;
+  lucBatBom = millis();                    // nhớ giờ bật để biết khi nào quá 60 giây
+  soLieu[4] = 1;                           // để ESP32 đọc được trạng thái bơm
+  Serial.println("BOM: CHAY");
+}
 
-    Serial.print("  Do am dat: ");
-    if (soilOk) Serial.print(soil); else Serial.print("LOI");
-    Serial.print("%  Nhiet do: ");
-    if (dhtOk) Serial.print(t, 1); else Serial.print("LOI");
-    Serial.print("  Do am KK: ");
-    if (dhtOk) Serial.println(h, 0); else Serial.println("LOI");
+void tatBom() {
+  digitalWrite(CHAN_RELAY, MUC_TAT_BOM);
+  bomDangChay = false;
+  soLieu[4] = 0;
+  Serial.println("BOM: TAT");
+}
 
-    int16_t t10 = dhtOk ? (int16_t)round(t * 10) : 0;
-    uint8_t flags = F_HAS_DATA | (dhtOk ? F_DHT_OK : 0) | (soilOk ? F_SOIL_OK : 0);
-    noInterrupts();                       // cập nhật các byte cùng lúc
-    txBuf[0] = flags;
-    txBuf[1] = (uint8_t)(t10 >> 8);
-    txBuf[2] = (uint8_t)(t10 & 0xFF);
-    txBuf[3] = dhtOk ? (uint8_t)round(h) : 0;
-    txBuf[4] = soilOk ? (uint8_t)soil : 0;
-    interrupts();
+// Nếu ESP32 vừa gửi lệnh thì bật hoặc tắt bơm
+void xuLyLenhBom() {
+  if (lenhMoi == KHONG_CO_LENH) {
+    return;
+  }
+  noInterrupts();
+  byte lenh = lenhMoi;                     // lấy lệnh ra
+  lenhMoi = KHONG_CO_LENH;                 // đánh dấu đã lấy
+  interrupts();
+
+  if (lenh == 1) {
+    batBom();
+  } else {
+    tatBom();
+  }
+}
+
+// An toàn: nếu mất mạng đúng lúc đang tưới, không ai gửi lệnh tắt thì Arduino tự tắt
+void kiemTraBomQuaLau() {
+  if (bomDangChay && millis() - lucBatBom >= BOM_TOI_DA) {
+    Serial.println("Bom chay qua 60 giay -> tu tat");
+    tatBom();
+  }
+}
+
+// ==================== I2C (hai hàm này tự chạy khi ESP32 gọi tới) ====================
+
+// ESP32 hỏi số đo -> gửi 5 byte
+void traSoLieu() {
+  Wire.write(soLieu, 5);
+}
+
+// ESP32 gửi lệnh bơm -> chỉ ghi nhớ lệnh, việc bật tắt relay để loop() làm.
+// Hàm ngắt phải thật ngắn vì lúc nó chạy thì chương trình chính phải dừng.
+void nhanLenh(int soByte) {
+  byte lenh = Wire.read();
+  if (lenh == 0 || lenh == 1) {
+    lenhMoi = lenh;
   }
 }

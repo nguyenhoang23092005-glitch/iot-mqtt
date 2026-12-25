@@ -5,14 +5,15 @@ arduino_uno/      Arduino Uno: DHT11 (nhiệt độ, độ ẩm KK), cảm biế
 esp32_s3_mqtt/    ESP32-S3: I2C <-> MQTT qua TLS, đổi WiFi từ web, phát AP cấu hình 192.168.4.1
 backend/          Node.js: MQTT + HTTP (đăng nhập, phân quyền) + WebSocket + PostgreSQL (Supabase)
 frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
+web_mo_phong/    Trang mô phỏng luồng hoạt động, mở index.html bằng trình duyệt
 ```
 
 ## Đáp ứng yêu cầu của đề
 
 | Mã | Yêu cầu | Làm ở đâu |
 | --- | --- | --- |
-| R1 | Đọc cảm biến mỗi 5 giây, bỏ giá trị lỗi | Arduino đọc 5 s, đánh cờ lỗi; ESP32 gửi `null`; backend kiểm tra khoảng đo |
-| R2 | Web cập nhật trong ~2 giây | WebSocket (Socket.IO) đẩy `reading`, `device` |
+| R1 | Đọc cảm biến mỗi 5 giây, bỏ giá trị lỗi | Arduino đọc 5 s, số lỗi gửi là 255; ESP32 đổi thành `null`; backend kiểm tra khoảng đo |
+| R2 | Web cập nhật trong ~2 giây | WebSocket (Socket.IO) đẩy tin `device` |
 | R3 | Online/offline | Last Will `status` retained + cảnh báo khi 30 giây không có số đo |
 | R4 | Lệnh bơm có phản hồi, quá 5 giây báo lỗi | `pump/set` và `pump/state` có `cmdId`, bảng `pump_commands` |
 | R5 | Lưu kèm thời gian, mã thiết bị | Bảng `readings` (`device_id`, `recorded_at`) |
@@ -52,13 +53,12 @@ frontend/         Trang web: Dashboard / Setup / Analytics / Quản trị
 | --- | --- | --- |
 | `MQTT_URL` | `mqtts://p5033cc0.ala.asia-southeast1.emqxsl.com:8883` | `mqtts` = MQTT qua TLS |
 | `MQTT_USER`, `MQTT_PASS` | `backend` / ... | Tài khoản EMQX của backend |
-| `DATABASE_URL` | `postgresql://...` | Supabase. Bỏ trống thì dùng PGlite lưu vào thư mục `pgdata` (chỉ để chạy thử) |
-| `AUTH_SECRET` | chuỗi ngẫu nhiên dài | Khoá ký token đăng nhập |
+| `DATABASE_URL` | `postgresql://...` | Supabase, bắt buộc phải có |
 | `ADMIN_USER`, `ADMIN_PASS` | `admin` / ... | Tài khoản quản trị tạo lần đầu (mặc định admin / admin123) |
 | `TOPIC_PREFIX` | `tuoicay-hoang` | Giống `TOPIC_PREFIX` trong ESP32 |
 | `CORS_ORIGIN` | `https://iot-mqtt-frontend.vercel.app` | Địa chỉ trang Vercel |
 
-Chạy trên máy: `cd backend && npm install && npm start`, mở http://localhost:3000.
+Chạy trên máy: đặt biến `DATABASE_URL`, `MQTT_USER`, `MQTT_PASS`, rồi `cd backend && npm install && npm start`, mở http://localhost:3000.
 
 ### 4. ESP32
 1. Cài thư viện: PubSubClient, **ArduinoJson (bản 7)**, LiquidCrystal I2C.
@@ -66,7 +66,8 @@ Chạy trên máy: `cd backend && npm install && npm start`, mở http://localho
 3. Nạp code. Sau đó vào web, tab **Quản trị**, khai báo thiết bị mã `esp01`.
 
 ### 5. Arduino Uno
-Nạp `arduino_uno.ino`. Khung I2C nay là **6 byte** (thêm độ ẩm không khí), nên phải nạp lại cả Arduino và ESP32.
+Nạp `arduino_uno.ino`. Khung I2C là **5 byte** `[nhiệt độ phần nguyên, phần lẻ, độ ẩm không khí, độ ẩm đất, bơm]`,
+số 255 là cảm biến lỗi; lệnh bơm là **1 byte** (1 = bật, 0 = tắt). Khác bản cũ, nên phải nạp lại **cả** Arduino và ESP32.
 
 ## Phân quyền
 | Việc | Người dùng | Quản trị viên |

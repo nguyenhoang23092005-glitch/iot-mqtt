@@ -1,78 +1,93 @@
-// auth.js - Đăng nhập và phân quyền (R10, NV5, NV6)
-// - Mật khẩu băm bằng scrypt kèm "muối" ngẫu nhiên, database không giữ mật khẩu gốc
-// - Đăng nhập xong backend cấp một "token" có chữ ký HMAC, hạn 12 giờ. Trình duyệt gửi token này
-//   trong mọi yêu cầu (header Authorization) và khi mở WebSocket.
-const crypto = require('node:crypto');
+// auth.js - Đăng nhập và phân quyền
+//
+// Cách làm giống phát thẻ ra vào:
+//   1. Đăng nhập đúng -> backend tạo một "thẻ" (token) là chuỗi ngẫu nhiên, ghi vào danh sách phienDangNhap
+//   2. Trình duyệt gửi kèm thẻ này trong mọi yêu cầu sau đó
+//   3. Backend tìm thẻ trong danh sách: có thẻ và còn hạn thì cho qua
+const crypto = require('crypto');
 const db = require('./db');
 
-const SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
-if (!process.env.AUTH_SECRET) {
-  console.warn('Chưa đặt AUTH_SECRET: dùng khoá ngẫu nhiên, mọi người phải đăng nhập lại khi backend khởi động lại');
-}
-const TOKEN_HOURS = 12;
+const HAN_DUNG_THE = 12 * 60 * 60 * 1000;     // thẻ dùng được 12 giờ (tính bằng mili giây)
 
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
-}
+// Mỗi phần tử: { token, userId, hetHan }. Nằm trong RAM nên khi backend khởi động lại, mọi người phải đăng nhập lại
+let phienDangNhap = [];
 
-function checkPassword(password, stored) {
-  const [salt, hash] = String(stored).split(':');
-  if (!salt || !hash) return false;
-  const test = crypto.scryptSync(password, salt, 64);
-  return crypto.timingSafeEqual(test, Buffer.from(hash, 'hex'));   // so sánh chống đoán theo thời gian
+// ---------- Mật khẩu ----------
+
+// Băm mật khẩu: biến mật khẩu thành chuỗi không thể đổi ngược lại, để lộ database cũng không lộ mật khẩu.
+// "Muối" là chuỗi ngẫu nhiên trộn thêm vào, để hai người cùng mật khẩu vẫn có hai chuỗi băm khác nhau.
+function bamMatKhau(matKhau) {
+  const muoi = crypto.randomBytes(16).toString('hex');
+  const bam = crypto.scryptSync(matKhau, muoi, 64).toString('hex');
+  return muoi + ':' + bam;                     // lưu cả muối để lần sau băm lại được
 }
 
-// token = phần dữ liệu (base64url) + "." + chữ ký HMAC-SHA256 của phần dữ liệu
-function makeToken(user) {
-  const body = Buffer.from(JSON.stringify({
-    uid: user.id, exp: Date.now() + TOKEN_HOURS * 3_600_000,
-  })).toString('base64url');
-  const sig = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
-  return `${body}.${sig}`;
+// Kiểm tra: băm mật khẩu vừa nhập với đúng muối cũ, ra cùng kết quả là đúng mật khẩu
+function kiemTraMatKhau(matKhau, chuoiDaLuu) {
+  const phan = chuoiDaLuu.split(':');
+  const muoi = phan[0];
+  const bamDaLuu = phan[1];
+  const bam = crypto.scryptSync(matKhau, muoi, 64).toString('hex');
+  return bam === bamDaLuu;
 }
 
-// Kiểm tra chữ ký, hạn dùng, và tài khoản còn hoạt động. Trả về user hoặc null.
-async function verifyToken(token) {
-  const [body, sig] = String(token || '').split('.');
-  if (!body || !sig) return null;
-  const expected = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
-  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-  let data;
-  try { data = JSON.parse(Buffer.from(body, 'base64url').toString()); } catch { return null; }
-  if (!data.exp || data.exp < Date.now()) return null;
-  const user = await db.findUserById(data.uid);   // đọc lại: tài khoản bị khoá hoặc đổi quyền có hiệu lực ngay
-  if (!user || !user.active) return null;
+// ---------- Thẻ đăng nhập (token) ----------
+
+function taoToken(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  // Tiện thể bỏ các thẻ đã hết hạn để danh sách không dài mãi
+  phienDangNhap = phienDangNhap.filter((phien) => phien.hetHan > Date.now());
+  phienDangNhap.push({ token: token, userId: userId, hetHan: Date.now() + HAN_DUNG_THE });
+  return token;
+}
+
+// Trả về tài khoản của người giữ thẻ, hoặc null nếu thẻ không hợp lệ
+async function timNguoiDung(token) {
+  const phien = phienDangNhap.find((p) => p.token === token);
+  if (!phien || phien.hetHan < Date.now()) {
+    return null;
+  }
+  // Đọc lại tài khoản trong database, để tài khoản vừa bị khoá là mất quyền ngay
+  const user = await db.timTaiKhoanTheoId(phien.userId);
+  if (!user || !user.active) {
+    return null;
+  }
   return { id: user.id, username: user.username, role: user.role };
 }
 
-// Middleware Express: chỉ cho qua khi đã đăng nhập
-async function requireLogin(req, res, next) {
-  const token = (req.headers.authorization || '').replace(/^Bearer /, '');
-  try {
-    req.user = await verifyToken(token);
-  } catch (err) {
-    return next(err);
+// ---------- Hai "trạm gác" đứng trước các đường dẫn API ----------
+
+// Phải đăng nhập mới được qua
+async function yeuCauDangNhap(req, res, next) {
+  const header = req.headers.authorization || '';     // dạng "Bearer <token>"
+  const token = header.replace('Bearer ', '');
+  req.user = await timNguoiDung(token);
+  if (!req.user) {
+    return res.status(401).json({ error: 'Chưa đăng nhập hoặc phiên đã hết hạn' });
   }
-  if (!req.user) return res.status(401).json({ error: 'Chưa đăng nhập hoặc phiên đã hết hạn' });
+  next();                                              // cho đi tiếp
+}
+
+// Phải là quản trị viên mới được qua
+function yeuCauQuanTri(req, res, next) {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Chỉ quản trị viên được làm việc này' });
+  }
   next();
 }
 
-// Middleware Express: chỉ quản trị viên
-function requireAdmin(req, res, next) {
-  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Chỉ quản trị viên được làm việc này' });
-  next();
+// ---------- Lần đầu chạy, chưa có tài khoản nào thì tạo tài khoản quản trị ----------
+async function taoQuanTriDauTien() {
+  const danhSach = await db.danhSachTaiKhoan();
+  if (danhSach.length > 0) {
+    return;
+  }
+  const ten = process.env.ADMIN_USER || 'admin';
+  const matKhau = process.env.ADMIN_PASS || 'admin123';
+  await db.themTaiKhoan(ten, bamMatKhau(matKhau), 'admin');
+  console.log('Đã tạo tài khoản quản trị đầu tiên:', ten);
 }
 
-// Lần đầu chạy (chưa có tài khoản nào): tạo quản trị viên từ ADMIN_USER / ADMIN_PASS
-async function seedAdmin() {
-  if (await db.countUsers() > 0) return;
-  const username = process.env.ADMIN_USER || 'admin';
-  const password = process.env.ADMIN_PASS || 'admin123';
-  await db.addUser(username, hashPassword(password), 'admin');
-  console.log(`Đã tạo tài khoản quản trị đầu tiên: ${username}` +
-    (process.env.ADMIN_PASS ? '' : ' / admin123 (HÃY ĐỔI MẬT KHẨU NGAY)'));
-}
-
-module.exports = { hashPassword, checkPassword, makeToken, verifyToken, requireLogin, requireAdmin, seedAdmin };
+module.exports = {
+  bamMatKhau, kiemTraMatKhau, taoToken, timNguoiDung, yeuCauDangNhap, yeuCauQuanTri, taoQuanTriDauTien,
+};

@@ -110,7 +110,7 @@
               <tr><td>Độ ẩm không khí (%)</td><td id="humMinV">--</td><td id="humMaxV">--</td><td id="humAvgV">--</td></tr>
             </tbody>
           </table>
-          <p class="muted"><span id="countV">0</span> lần đo · <span id="waterV">0</span> lần bật bơm thành công</p>
+          <p class="muted"><span id="countV">0</span> lần đo</p>
         </div>
         <div class="card wide">
           <h2>Lịch sử lệnh bơm</h2>
@@ -134,7 +134,7 @@
             <input id="newDeviceName" placeholder="Tên (vd Chậu hoa ban công)">
             <button type="submit" class="primary small">Khai báo thiết bị</button>
           </form>
-          <p class="muted">Mã thiết bị phải giống <code>DEVICE_ID</code> trong code ESP32.</p>
+          <p class="muted">Mã thiết bị phải giống <code>MA_THIET_BI</code> trong code ESP32.</p>
           <p class="error" id="deviceMsg"></p>
         </div>
 
@@ -148,10 +148,6 @@
             <button type="submit" class="primary small" id="wifiBtn">Đổi WiFi</button>
           </form>
           <p class="muted" id="wifiMsg"></p>
-          <table>
-            <thead><tr><th>Thời gian</th><th>Mạng</th><th>Người gửi</th><th>Kết quả</th></tr></thead>
-            <tbody id="wifiHistory"></tbody>
-          </table>
         </div>
 
         <div class="card wide">
