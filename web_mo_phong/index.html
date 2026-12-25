@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hệ thống tưới cây IoT</title>
+<meta name="claude:search" content="Trang mô tả và mô phỏng hệ thống tưới cây tự động IoT dùng Arduino Uno, ESP32-S3, MQTT qua TLS, máy chủ Node.js và PostgreSQL. Người xem đọc phần phân tích mục tiêu, yêu cầu, nghiệp vụ, rê chuột trên sơ đồ khối, xem sơ đồ làn từng nghiệp vụ và chạy mô phỏng từng bước với gói tin di chuyển trên sơ đồ, đoạn mã đang chạy và giá trị biến. Giống một trang giải thích kiến trúc hệ thống có trình mô phỏng tương tác.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1611);--ink:light-dark(#13241a,#e4eee7);--mut:light-dark(#566b5d,#9fb3a5);--pan:light-dark(#f3f7f2,#152019);--line:light-dark(#d3ddd4,#2b3b30);--leaf:light-dark(#1d6b40,#2f9a62);--leafd:light-dark(#14502f,#1d6b40);--water:#2a7fd4;--pump:#e3691a;--err:light-dark(#c62828,#ff6b6b);--okc:light-dark(#1d7a45,#4cc47e);--http:#2a7fd4;--ws:#7b5cd6;--mqtt:#e3691a;--i2c:#0f9d8a;--gpio:#9a6b2f;--sql:#c2367a;--mem:#6b7b70}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Be Vietnam Pro",system-ui,sans-serif;overflow-x:clip}
+code,pre,kbd{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace}
+h1,h2,h3{line-height:1.15;margin:0}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--water);outline-offset:2px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header.top{background:var(--leaf);color:#fff;padding:14px max(4vw,16px) 0}
+header.top .row{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px}
+header.top h1{font-size:clamp(24px,3.4vw,36px);font-weight:700}
+header.top .who{opacity:.85;font-size:14px}
+nav.tabs{display:flex;gap:4px;margin-top:12px;overflow-x:auto}
+nav.tabs a{flex:none;color:#fff;text-decoration:none;padding:10px 16px;border-radius:10px 10px 0 0;font-weight:600;opacity:.85;min-height:44px;display:flex;align-items:center}
+nav.tabs a:hover{opacity:1;background:rgb(255 255 255/.12)}
+nav.tabs a[aria-current=page]{background:var(--bg);color:var(--ink);opacity:1}
+main{max-width:1320px;margin:0 auto;padding:20px max(3vw,16px) 40px}
+.page[hidden]{display:none}
+.panel{background:var(--pan);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.cap{font-size:15px;font-weight:700;margin:0 0 8px}
+.mut{color:var(--mut)}
+.field{display:inline-flex;align-items:center;gap:8px;font-size:15px}
+select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);min-height:44px;font-size:16px}
+.btn{padding:8px 16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;min-height:44px;font-weight:600}
+.btn.primary{background:var(--leaf);border-color:var(--leaf);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:15px;min-height:40px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{font-weight:700;background:var(--pan)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+#pop{position:fixed;z-index:50;max-width:340px;background:var(--ink);color:var(--bg);padding:10px 12px;border-radius:10px;font-size:14px;line-height:1.45;pointer-events:none;box-shadow:0 6px 24px rgb(0 0 0/.25)}
+#pop b{display:block;margin-bottom:2px}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+
+<header class="top">
+  <div class="row">
+    <h1>Hệ thống tưới cây tự động</h1>
+    <span class="who">Nhóm 2 · Bài tập lớn Công nghệ IoT · Arduino Uno, ESP32-S3, EMQX Cloud, Node.js, Supabase</span>
+  </div>
+  <nav class="tabs" aria-label="Các phần">
+    <a id="nav-phan-tich" href="#phan-tich">Phân tích</a>
+    <a id="nav-mo-hinh" href="#mo-hinh">Mô hình hệ thống</a>
+    <a id="nav-quy-trinh" href="#quy-trinh-9">Quy trình</a>
+    <a id="nav-mo-phong" href="#mo-phong-9">Mô phỏng</a>
+  </nav>
+</header>
+
+<main>
+<!-- ================= PHÂN TÍCH ================= -->
+<style>
+.hero{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;align-items:start;margin-bottom:24px}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.hero h2{font-size:clamp(28px,3.6vw,44px);margin-bottom:10px}
+.hero p{max-width:62ch}
+.goals{display:grid;gap:8px;margin-top:14px}
+.goal{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;align-items:center;text-align:left;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:10px 12px;cursor:pointer;min-height:48px}
+.goal b{font-size:18px;color:var(--leaf)}
+.goal[aria-pressed=true]{border-color:var(--leaf);box-shadow:inset 4px 0 0 var(--leaf)}
+.sec{margin-top:28px}
+.sec h3{font-size:22px;margin-bottom:10px}
+.sec h4{font-size:17px;margin:18px 0 8px}
+tr.dim td{opacity:.3}
+tr.hit td:first-child{box-shadow:inset 4px 0 0 var(--leaf)}
+td a{color:var(--water)}
+.mini{border:1px solid var(--line);border-radius:12px;background:var(--pan);padding:6px}
+</style>
+<section id="tab-phan-tich" class="page" hidden>
+  <div class="hero">
+    <div>
+      <h2>Đất khô thì tự tưới, mọi lệnh đều có phản hồi</h2>
+      <p>Arduino Uno đo độ ẩm đất, nhiệt độ, độ ẩm không khí mỗi 5 giây và đóng relay cho máy bơm. ESP32-S3 đưa số đo lên broker EMQX Cloud qua MQTT có mã hóa TLS. Máy chủ Node.js lưu vào PostgreSQL trên Supabase, tự tưới khi đất khô hơn ngưỡng và đẩy dữ liệu tới trang web có đăng nhập.</p>
+      <p class="mut">Chọn một mục tiêu để xem yêu cầu và nghiệp vụ nào phục vụ nó.</p>
+      <div class="goals" id="goals"></div>
+    </div>
+    <div class="mini" id="heroDiagram" aria-label="Sơ đồ khối thu nhỏ"></div>
+  </div>
+
+  <div class="sec">
+    <h3>Yêu cầu cần đạt</h3>
+    <div class="scroll"><table class="stack" id="reqTable"><thead><tr><th>Mã</th><th>Yêu cầu</th><th>Phục vụ mục tiêu</th><th>Nghiệp vụ thực hiện</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="sec">
+    <h3>Tác nhân</h3>
+    <table class="stack" id="actorTable"><thead><tr><th>Tác nhân</th><th>Việc làm</th><th>Làm việc qua</th></tr></thead><tbody></tbody></table>
+  </div>
+  <div class="sec">
+    <h3>Các nghiệp vụ</h3>
+    <div id="nvTables"></div>
+  </div>
+  <div class="sec">
+    <h3>Quy ước kỹ thuật</h3>
+    <h4>Khung I2C giữa Arduino Uno (slave 0x08) và ESP32-S3</h4>
+    <table class="stack" id="i2cTable"><thead><tr><th>Byte</th><th>Chiều</th><th>Ý nghĩa</th></tr></thead><tbody></tbody></table>
+    <h4>Topic MQTT (gốc = tuoicay-hoang/esp01)</h4>
+    <div class="scroll"><table class="stack" id="topicTable"><thead><tr><th>Topic</th><th>Chiều</th><th>Nội dung</th><th>Retained</th></tr></thead><tbody></tbody></table></div>
+    <h4>Bảng dữ liệu (PostgreSQL)</h4>
+    <table class="stack" id="dbTable"><thead><tr><th>Bảng</th><th>Các cột chính</th></tr></thead><tbody></tbody></table>
+    <h4>Các mốc thời gian</h4>
+    <table class="stack" id="timeTable"><thead><tr><th>Tham số</th><th>Giá trị</th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- ================= MÔ HÌNH ================= -->
+<style>
+.mhgrid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
+@media(max-width:1000px){.mhgrid{grid-template-columns:minmax(0,1fr)}}
+.layers{margin:0;padding-left:20px}
+.layers li{margin-bottom:8px}
+#flowDesc{min-height:3em}
+</style>
+<section id="tab-mo-hinh" class="page" hidden>
+  <div class="chips" id="mhChips" role="group" aria-label="Chọn dòng dữ liệu"></div>
+  <p class="mut" id="flowDesc"></p>
+  <div class="mhgrid">
+    <div class="panel scroll" id="mhDiagram" aria-label="Sơ đồ mô hình hệ thống"></div>
+    <div class="panel">
+      <h3 class="cap">Năm tầng của mô hình</h3>
+      <ol class="layers">
+        <li><b>Cảm biến và chấp hành:</b> DHT11, cảm biến đất, relay và bơm. Đổi đại lượng vật lý thành tín hiệu điện và ngược lại.</li>
+        <li><b>Điều khiển tại chỗ:</b> Arduino Uno. Đọc cảm biến mỗi 5 giây, đóng ngắt relay, tự tắt bơm sau 60 giây.</li>
+        <li><b>Cổng kết nối:</b> ESP32-S3 và router Wi-Fi. Đổi khung I2C thành bản tin MQTT, quản lý Wi-Fi, phát AP cấu hình.</li>
+        <li><b>Trung chuyển, xử lý, lưu trữ:</b> EMQX Cloud, backend Node.js trên Render, PostgreSQL trên Supabase.</li>
+        <li><b>Ứng dụng:</b> trang web trên Vercel cho người dùng và quản trị viên.</li>
+      </ol>
+      <p class="mut">Di chuột hoặc chạm vào một khối, một đường nối để xem chi tiết.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= QUY TRÌNH ================= -->
+<style>
+.meta{display:flex;flex-wrap:wrap;gap:6px 28px;margin:12px 0 4px}
+.meta div{display:grid}
+.meta dt{font-size:13px;color:var(--mut)}
+.meta dd{margin:0;font-weight:600}
+.flowbox{padding:0;overflow:auto;max-height:78vh}
+.lanes{position:relative;display:grid;grid-template-columns:repeat(7,minmax(130px,1fr));min-width:940px}
+.lanes .lh{position:sticky;top:0;z-index:2;background:var(--pan);border-bottom:2px solid var(--ink);padding:10px 6px;text-align:center;font-weight:700;font-size:14px}
+.lanes .bg{grid-row:2/span 999}
+.lanes .bg:nth-child(odd){background:light-dark(rgb(0 0 0/.025),rgb(255 255 255/.03))}
+.card{z-index:1;margin:14px 10px;padding:8px 10px;border:1.5px solid var(--line);background:var(--bg);border-radius:10px;font-size:13.5px;line-height:1.35;cursor:pointer;align-self:start}
+.card:hover,.card:focus-visible{border-color:var(--leaf)}
+.card .no{display:inline-grid;place-items:center;min-width:22px;height:22px;border-radius:6px;background:var(--ink);color:var(--bg);font-weight:700;font-size:12px;margin-right:6px;float:left}
+.card code{display:block;clear:both;color:var(--mut);font-size:12px;margin-top:4px}
+.card.err{border-color:var(--err)}
+.card.err .no{background:var(--err)}
+.card.endok{border-color:var(--okc)}
+.term{z-index:1;justify-self:center;align-self:center;margin:12px 0;padding:6px 16px;border-radius:999px;background:var(--ink);color:var(--bg);font-weight:700;font-size:13px}
+.term.err{background:var(--err);color:#fff}
+.term.ok{background:var(--okc);color:#fff}
+svg.wires{position:absolute;inset:0;pointer-events:none;z-index:0;overflow:visible}
+.keys{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0;list-style:none;font-size:14px;margin:10px 0}
+.keys i{display:inline-block;width:22px;height:3px;background:var(--ink);vertical-align:middle;margin-right:6px}
+</style>
+<section id="tab-quy-trinh" class="page" hidden>
+  <label class="field"><span>Nghiệp vụ</span> <select id="flowNv"></select></label>
+  <dl class="meta" id="flowMeta"></dl>
+  <div class="chips" id="flowChips" role="group" aria-label="Luồng xử lý"></div>
+  <p class="mut">Đọc từ trên xuống, mỗi cột là một khối của hệ thống. Di chuột (hoặc chạm) vào một bước để xem chi tiết, bấm đúp hoặc nhấn Enter để mở bước đó trong mô phỏng.</p>
+  <div class="panel flowbox" tabindex="0" aria-label="Sơ đồ quy trình, có thể cuộn ngang"><div class="lanes" id="lanes"></div></div>
+  <ul class="keys" id="keys"></ul>
+</section>
+
+<!-- ================= MÔ PHỎNG ================= -->
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:14px}
+.bar a{color:var(--water)}
+.sim{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:1050px){.sim{grid-template-columns:minmax(0,1fr)}}
+.col{display:grid;gap:14px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.timeline{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:8px 0 0;width:100%}
+.timeline button{min-width:40px;min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;font-weight:600}
+.timeline button.done{background:light-dark(#e3efe6,#1d2d22)}
+.timeline button.cur{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.timeline button.err{border-color:var(--err);color:var(--err)}
+.timeline button.cur.err{background:var(--err);color:#fff}
+.explain .who{font-size:14px;color:var(--mut)}
+.explain h3{font-size:21px;margin:6px 0}
+.explain.err h3{color:var(--err)}
+.explain.ok h3{color:var(--okc)}
+.codehead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.codehead strong{font-family:"JetBrains Mono",monospace}
+.caller{font-size:14px;color:var(--mut);margin:4px 0 8px}
+pre.code{margin:0;font-size:13px;line-height:1.55;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 0;max-height:440px;overflow:auto}
+pre.code span{display:block;padding:0 12px 0 0;white-space:pre}
+pre.code span i{display:inline-block;width:3.2em;text-align:right;padding-right:12px;color:var(--mut);font-style:normal;user-select:none}
+pre.code span.hl{background:light-dark(#fff1c2,#4a3c10)}
+.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px;align-items:stretch}
+.flow .box{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg)}
+.flow .box small{display:block;font-weight:700;font-size:12px}
+.flow .box code{white-space:pre-wrap;font-size:13px}
+.flow .arr{align-self:center;font-weight:700;font-size:20px}
+.vars td{font-family:"JetBrains Mono",monospace;font-size:13px;padding:5px 8px}
+.vars td:first-child{color:var(--mut)}
+.hint{font-size:14px;color:var(--mut);margin-top:16px}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:13px}
+</style>
+<section id="tab-mo-phong" class="page" hidden>
+  <div class="bar">
+    <label class="field"><span>Nghiệp vụ</span> <select id="simNv"></select></label>
+    <span id="simInputs"></span>
+    <label class="field">Tình huống <select id="simSc"></select></label>
+    <a id="toFlow" href="#quy-trinh-9">Xem quy trình</a>
+  </div>
+  <div class="sim">
+    <div class="col">
+      <div class="panel scroll" id="simDiagram" aria-label="Sơ đồ hệ thống" tabindex="0"></div>
+      <div class="panel controls" aria-label="Điều khiển mô phỏng">
+        <button class="btn" id="bReset" type="button">Về đầu</button>
+        <button class="btn" id="bPrev" type="button">Lùi</button>
+        <button class="btn primary" id="bPlay" type="button">Chạy</button>
+        <button class="btn" id="bNext" type="button">Tiến</button>
+        <label class="field">Tốc độ
+          <select id="speed"><option value="6500">Chậm</option><option value="4000" selected>Vừa</option><option value="2000">Nhanh</option></select>
+        </label>
+        <ol class="timeline" id="timeline" aria-label="Các bước"></ol>
+      </div>
+      <div class="panel explain" id="explain" aria-live="polite"></div>
+    </div>
+    <div class="col">
+      <div class="panel" aria-label="Mã nguồn đang chạy">
+        <div class="codehead"><strong id="fnName"></strong><span class="mut" id="fnFile"></span></div>
+        <p class="caller" id="caller"></p>
+        <pre class="code" id="code" tabindex="0"></pre>
+      </div>
+      <div class="panel"><h3 class="cap">Dữ liệu qua bước này</h3><div class="flow" id="dataFlow"></div></div>
+      <div class="panel"><h3 class="cap">Giá trị các biến</h3><table class="vars"><tbody id="vars"></tbody></table></div>
+    </div>
+  </div>
+  <p class="hint">Phím tắt: <kbd>←</kbd> lùi, <kbd>→</kbd> tiến, <kbd>Space</kbd> chạy hoặc tạm dừng. Khối mờ là khối không tham gia nghiệp vụ. Đây là mô phỏng, không kết nối tới EMQX, Supabase hay thiết bị thật; số liệu, mã lệnh trong mô phỏng là ví dụ.</p>
+</section>
+</main>
+<div id="pop" role="tooltip" hidden></div>
+
+<script src="code.js"></script>
+<script src="nv.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
